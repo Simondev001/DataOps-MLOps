@@ -1,6 +1,6 @@
 # Air Quality DataOps/MLOps
 
-Plateforme universitaire de surveillance de la qualité de l'air. Le dépôt est au démarrage : cette première configuration lance PostgreSQL en local et prépare l'environnement Python. Kafka, Spark, Airflow, MLflow, l'API et le dashboard seront ajoutés dans les phases suivantes.
+Plateforme universitaire de surveillance de la qualité de l'air. Cette configuration lance PostgreSQL et Kafka en local et prépare l'environnement Python. Spark, Airflow, MLflow, l'API et le dashboard seront ajoutés dans les phases suivantes.
 
 ## Prérequis
 
@@ -26,12 +26,14 @@ Depuis la racine du dépôt :
    Copy-Item .env.example .env
    ```
 
-2. Démarrer PostgreSQL :
+2. Démarrer PostgreSQL et Kafka :
 
    ```powershell
    docker compose --env-file .env -f infra/docker-compose.yml up -d
    docker compose --env-file .env -f infra/docker-compose.yml ps
    ```
+
+   Le broker Kafka écoute sur `localhost:9092`. Voir la section « Kafka (streaming) » pour créer les topics et publier les événements.
 
 3. Créer et activer l'environnement Python :
 
@@ -54,9 +56,11 @@ Au premier démarrage avec un volume PostgreSQL vide, `sql/init.sql` crée les t
 
 ## Configuration
 
-`.env.example` documente les variables nécessaires à PostgreSQL. Modifiez les valeurs dans `.env` pour votre environnement local. Le fichier `.env` est ignoré par Git : ne commitez jamais de mot de passe ou de secret réel. Les valeurs fournies dans l'exemple sont réservées au développement local.
+`.env.example` documente les variables nécessaires à PostgreSQL et à Kafka. Modifiez les valeurs dans `.env` pour votre environnement local. Le fichier `.env` est ignoré par Git : ne commitez jamais de mot de passe ou de secret réel. Les valeurs fournies dans l'exemple sont réservées au développement local.
 
-## Arrêter et réinitialiser PostgreSQL
+## Arrêter et réinitialiser l'infrastructure
+
+Les commandes suivantes arrêtent tous les services (PostgreSQL et Kafka).
 
 Arrêter les conteneurs en conservant les données :
 
@@ -64,7 +68,7 @@ Arrêter les conteneurs en conservant les données :
 docker compose --env-file .env -f infra/docker-compose.yml down
 ```
 
-Supprimer aussi le volume et toutes les données locales de PostgreSQL :
+Supprimer aussi les volumes et toutes les données locales (PostgreSQL et Kafka) :
 
 ```powershell
 docker compose --env-file .env -f infra/docker-compose.yml down --volumes
@@ -72,7 +76,9 @@ docker compose --env-file .env -f infra/docker-compose.yml down --volumes
 
 ## Structure
 
-- `infra/` : services locaux Docker Compose
+- `infra/` : services locaux Docker Compose (PostgreSQL, Kafka)
+- `src/ingestion/` : simulateur de capteurs IoT
+- `src/streaming/` : producteur et consommateur Kafka
 - `src/` : code applicatif organisé par domaine
 - `airflow/dags/` : futurs DAGs d'orchestration
 - `tests/` : tests unitaires et d'intégration
@@ -80,8 +86,8 @@ docker compose --env-file .env -f infra/docker-compose.yml down --volumes
 
 ## État d'avancement
 
-- Phase 1 : générateur IoT, contrat JSON et tests de validation réalisés.
-- À poursuivre en phase 1 : Kafka, traitement/validation du flux, détection d'anomalies et stockage des mesures dans PostgreSQL.
+- Phase 1 : générateur IoT, contrat JSON, tests de validation et intégration Kafka (broker KRaft 4.1.1, topics `raw_data`/`processed_data`/`anomalies`, producteur Python) réalisés.
+- À poursuivre en phase 1 : consommateur de traitement/validation du flux, détection d'anomalies et stockage des mesures dans PostgreSQL.
 - Phases suivantes : orchestration Airflow, cycle de vie MLflow, API de prédiction, catalogue et tableaux de bord.
 
 ## Développement
@@ -120,3 +126,74 @@ py -m pytest -q
 
 `validate_event(event)` vérifie le contrat. Les fonctions `generate_event`,
 `generate_events` et `simulate_capture` sont importables pour l'intégration.
+
+
+
+
+## Kafka (streaming)
+
+Le projet utilise un broker Apache Kafka 4.1.1 en mode KRaft (sans ZooKeeper),
+exécuté via Docker Compose. Il sert de couche de messagerie entre le simulateur
+IoT et les traitements streaming.
+
+### Démarrer le broker
+
+Le service `kafka` est défini dans `infra/docker-compose.yml` et démarre en
+même temps que PostgreSQL :
+
+```powershell
+docker compose --env-file .env -f infra/docker-compose.yml up -d
+docker compose --env-file .env -f infra/docker-compose.yml ps
+```
+
+Vérifier la disponibilité du broker :
+
+```powershell
+docker inspect --format='{{.State.Health.Status}}' air-quality-kafka
+docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092
+```
+
+Le broker écoute sur `localhost:9092`.
+
+### Créer les topics
+
+Trois topics sont requis : `raw_data`, `processed_data` et `anomalies`.
+
+```powershell
+docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic raw_data --partitions 3 --replication-factor 1
+docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic processed_data --partitions 3 --replication-factor 1
+docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic anomalies --partitions 3 --replication-factor 1
+```
+
+Vérifier la liste des topics :
+
+```powershell
+docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+```
+
+### Publier les événements du simulateur dans `raw_data`
+
+```powershell
+py -m src.streaming.kafka_producer --sensors 5 --events-per-sensor 10
+```
+
+L'option `--create-topics` crée automatiquement les trois topics s'ils
+n'existent pas encore :
+
+```powershell
+py -m src.streaming.kafka_producer --create-topics --sensors 5 --events-per-sensor 10
+```
+
+### Lire les messages (test)
+
+Avec le consommateur Python :
+
+```powershell
+py -m src.streaming.kafka_consumer --topic raw_data --max-messages 10
+```
+
+Ou avec le consommateur en console intégré au conteneur Kafka :
+
+```powershell
+docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic raw_data --from-beginning --max-messages 10
+```
