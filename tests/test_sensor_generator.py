@@ -65,7 +65,7 @@ class TestSensorGenerator(unittest.TestCase):
 
     def test_event_follows_json_contract_and_validates(self):
         event = generate_event("CAP_001", datetime(2026, 1, 1, tzinfo=timezone.utc),
-                               rng=random.Random(1), anomaly_probability=0)
+                               rng=random.Random(1), anomaly_probability=0, missing_probability=0)
         self.assertEqual(set(event), EVENT_FIELDS)
         self.assertEqual(event["sensor_id"], "CAP_001")
         self.assertEqual(event["status"], "active")
@@ -99,18 +99,45 @@ class TestSensorGenerator(unittest.TestCase):
         midnight = datetime(2026, 1, 1, 0, tzinfo=timezone.utc)
         noon = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
         night_event = generate_event("CAP_001", midnight, rng=random.Random(20),
-                                     anomaly_probability=0)
+                                     anomaly_probability=0, missing_probability=0)
         day_event = generate_event("CAP_001", noon, rng=random.Random(20),
-                                   anomaly_probability=0)
+                                   anomaly_probability=0, missing_probability=0)
         self.assertGreater(day_event["measurements"]["temperature"],
                            night_event["measurements"]["temperature"])
 
         normal = generate_event("CAP_001", noon, rng=random.Random(21),
-                                anomaly_probability=0)
+                                anomaly_probability=0, missing_probability=0)
         peak = generate_event("CAP_001", noon, rng=random.Random(21),
-                              anomaly_probability=1)
+                              anomaly_probability=1, missing_probability=0)
         for field in ("pm2_5", "pm10", "no2", "o3"):
             self.assertGreater(peak["measurements"][field], normal["measurements"][field])
+        self.assertNotEqual(peak["measurements"]["temperature"],
+                            normal["measurements"]["temperature"])
+        self.assertNotEqual(peak["measurements"]["humidity"],
+                            normal["measurements"]["humidity"])
+
+    def test_consecutive_measurements_change_gradually(self):
+        events = generate_events(
+            "CAP_001", 20, start_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
+            interval_seconds=60, rng=random.Random(31), anomaly_probability=0,
+            missing_probability=0,
+        )
+        for previous, current in zip(events, events[1:]):
+            for field in ("pm2_5", "pm10", "no2", "o3", "temperature", "humidity"):
+                self.assertLess(abs(current["measurements"][field] -
+                                    previous["measurements"][field]), 15)
+
+    def test_missing_values_are_null_and_accepted_by_validator(self):
+        event = generate_event("CAP_001", rng=random.Random(8), anomaly_probability=0,
+                               missing_probability=1)
+        self.assertTrue(all(value is None for value in event["measurements"].values()))
+        validate_event(event)
+
+    def test_invalid_probabilities_are_rejected(self):
+        for kwargs in ({"missing_probability": -0.1}, {"missing_probability": 1.1},
+                       {"anomaly_probability": float("nan")}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                generate_event("CAP_001", **kwargs)
 
     def test_capture_skips_inactive_sensors(self):
         sensors = [
