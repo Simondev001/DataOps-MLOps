@@ -60,19 +60,38 @@ def make_producer(bootstrap_servers: str) -> KafkaProducer:
     )
 
 
+
 def publish_events(
     producer: KafkaProducer,
     topic: str,
     events: list[dict[str, Any]],
 ) -> int:
-    """Publie les événements et renvoie le nombre de messages envoyés."""
-    for event in events:
-        # sensor_id sert de clé : toutes les mesures d'un même capteur
-        # arrivent dans l'ordre sur la même partition.
-        producer.send(topic, key=event.get("sensor_id"), value=event)
-    producer.flush()  # attend que tous les messages soient réellement envoyés
-    return len(events)
+    """Publie les événements et compte uniquement les messages confirmés."""
+    futures = []
 
+    for event in events:
+        try:
+            future = producer.send(
+                topic,
+                key=event.get("sensor_id"),
+                value=event,
+            )
+            futures.append(future)
+        except Exception as exc:
+            print(f"Erreur lors de l'envoi : {exc}")
+
+    published_count = 0
+
+    for future in futures:
+        try:
+            future.get(timeout=10)
+            published_count += 1
+        except Exception as exc:
+            print(f"Erreur lors de la confirmation : {exc}")
+
+    producer.flush()
+
+    return published_count
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
