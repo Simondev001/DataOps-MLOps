@@ -1,7 +1,6 @@
 # Air Quality DataOps/MLOps
 
-Plateforme universitaire de surveillance de la qualité de l'air. Cette configuration lance PostgreSQL et Kafka en local et prépare l'environnement Python. Spark, Airflow, MLflow, l'API et le dashboard seront ajoutés dans les phases suivantes.
-
+Plateforme universitaire de surveillance de la qualité de l'air. Le dépôt fournit PostgreSQL, Kafka, un générateur de capteurs IoT et une API de diffusion en temps réel.
 ## Prérequis
 
 - Git
@@ -96,6 +95,26 @@ Le travail se fait sur des branches `feature/*`, `fix/*` ou `docs/*`, puis est i
 
 ## Simulateur IoT
 
+### API de génération en temps réel
+
+L'API expose l'inventaire des capteurs et un flux continu Server-Sent Events
+(SSE). Après installation des dépendances, démarrer le service depuis la racine :
+
+```powershell
+py -m src.ingestion.sensor_api
+```
+
+- `GET http://localhost:8000/health` : état du service ;
+- `GET http://localhost:8000/sensors?count=5` : inventaire simulé ;
+- `GET http://localhost:8000/events?sensor_count=5&interval_seconds=1` : flux SSE continu.
+
+Les paramètres `anomaly_probability` et `missing_probability` (de 0 à 1)
+permettent de régler les défauts simulés, par exemple
+`/events?sensor_count=5&interval_seconds=2&anomaly_probability=0.05&missing_probability=0.02`.
+Le flux peut être consommé avec un client SSE ou `curl -N` ; fermer la connexion
+arrête la diffusion pour ce client. La documentation interactive est disponible
+sur `http://localhost:8000/docs`.
+
 Le module `src/ingestion/sensor_generator.py` génère des capteurs autour d'Agadir
 et leurs événements JSON Lines. Chaque événement respecte le contrat du sujet :
 
@@ -105,8 +124,17 @@ et leurs événements JSON Lines. Chaque événement respecte le contrat du suje
 - `measurements` : `pm2_5`, `pm10`, `no2`, `o3` (µg/m³), `temperature` (°C) et `humidity` (%) ;
 - `status` : `active` pour les événements émis.
 
-Les valeurs suivent des variations journalières et des pics de pollution sont
-simulés occasionnellement. Le générateur ignore les capteurs inactifs. Pour
+Les valeurs suivent des variations journalières et saisonnières simplifiées :
+pointes de trafic le matin et le soir, ozone en journée, et températures et
+humidités qui évoluent avec l'heure et la saison. Les mesures successives sont
+corrélées pour éviter des changements brusques dus au seul bruit aléatoire.
+Des pics de pollution et des défauts de capteur (décalage de température ou
+d'humidité) sont simulés occasionnellement. Chaque mesure peut aussi être
+absente (`null` en JSON). Ces données restent synthétiques et ne sont pas
+calibrées sur des relevés météorologiques ou de pollution réels d'Agadir.
+Par défaut, la probabilité est de 2 % par mesure pour une anomalie et de 1 %
+pour une valeur manquante ; ces taux sont configurables avec
+`--anomaly-probability` et `--missing-probability` (entre 0 et 1). Le générateur ignore les capteurs inactifs. Pour
 respecter ce contrat, le consommateur devra décomposer `measurements` avant
 l'insertion dans `air_quality_measurements` ; `timestamp` correspond à la
 colonne SQL `measured_at`, et `location` aux coordonnées du capteur.
@@ -114,7 +142,7 @@ colonne SQL `measured_at`, et `location` aux coordonnées du capteur.
 Depuis la racine du dépôt, lancer la capture simulée :
 
 ```powershell
-py -m src.ingestion.sensor_generator --sensors 5 --events-per-sensor 10 --interval-seconds 60
+py -m src.ingestion.sensor_generator --sensors 5 --events-per-sensor 10 --interval-seconds 60 --missing-probability 0.01 --anomaly-probability 0.02
 ```
 
 La commande écrit un événement JSON par ligne dans la sortie standard. Pour
@@ -126,9 +154,6 @@ py -m pytest -q
 
 `validate_event(event)` vérifie le contrat. Les fonctions `generate_event`,
 `generate_events` et `simulate_capture` sont importables pour l'intégration.
-
-
-
 
 ## Kafka (streaming)
 
