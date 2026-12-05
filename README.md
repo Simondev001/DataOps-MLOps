@@ -61,6 +61,79 @@ Get-Content -Raw sql/migrations/001_data_05_10_postgres_idempotency.sql | docker
 
 Adaptez `-U` et `-d` si les valeurs de `.env` ont été personnalisées. Le dépôt ne lance pas encore les migrations automatiquement.
 
+## Pipeline Spark Structured Streaming
+
+Après le démarrage de Kafka et PostgreSQL, la migration du schéma et la création des topics, le pipeline peut être lancé depuis la racine du dépôt :
+
+```powershell
+python -m src.streaming.pipeline
+```
+
+Sous Windows, configurez `PYSPARK_PYTHON` pour pointer sur l'interpréteur du projet avant de démarrer Spark :
+
+```powershell
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+$env:PYSPARK_PYTHON = $python
+& $python -m src.streaming.pipeline
+```
+
+PySpark 3.5.10 utilise Hadoop 3.3.4. Sous Windows, définissez `HADOOP_HOME` vers un dossier Hadoop contenant `bin\winutils.exe` (par exemple `C:\hadoop`). Construisez cet exécutable à partir du tag officiel Apache Hadoop `rel/release-3.3.4` avec Visual Studio Build Tools et le SDK Windows ; n'utilisez pas de binaire précompilé provenant d'une source tierce. Configurez `JAVA_HOME` vers un JDK pris en charge par Spark, tel que JDK 17.
+
+Pour la session PowerShell courante, adaptez le chemin du JDK puis configurez les variables avant de lancer Spark :
+
+```powershell
+$env:JAVA_HOME = 'C:\Path\To\jdk-17'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+$env:HADOOP_HOME = 'C:\hadoop'
+```
+
+Le processus démarre une seule lecture de `raw_data` et une seule requête Spark. Chaque microbatch est validé, nettoyé et analysé une fois, puis distribué vers PostgreSQL, `processed_data`, `anomalies` et le calcul des métriques. Les messages rejetés sont comptés par raison et exclus des sorties métier.
+
+Créez les topics, démarrez le pipeline et attendez le journal `Started single pipeline query` avant de lancer le producteur sur `raw_data` :
+
+```powershell
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+$env:PYSPARK_PYTHON = $python
+& $python -m src.streaming.kafka_producer --create-topics --events-per-sensor 0
+& $python -m src.streaming.pipeline
+```
+
+Lancez le producteur dans un autre terminal après le message de démarrage. Docker Compose fournit Kafka et PostgreSQL ; Spark s'exécute dans l'environnement Python local.
+
+La requête utilise un seul checkpoint, configuré par `DATAOPS_CHECKPOINT_PIPELINE`. Par défaut, le dossier est `%LOCALAPPDATA%\air-quality-dataops\data-05-11\pipeline` sous Windows (ou `~/.cache/air-quality-dataops/data-05-11/pipeline` ailleurs). Le checkpoint est créé s'il n'existe pas et sa capacité d'écriture est vérifiée avant de créer Spark. L'orchestrateur refuse un chemin identique ou parent/enfant des anciens emplacements de checkpoint connus. Les anciennes variables `DATAOPS_CHECKPOINT_PROCESSED`, `DATAOPS_CHECKPOINT_ANOMALIES`, `DATAOPS_CHECKPOINT_POSTGRES` et `DATAOPS_CHECKPOINT_METRICS` ne configurent plus le pipeline ; leurs dossiers ne sont ni supprimés ni réutilisés.
+
+Pour migrer, arrêtez l'ancien pipeline, conservez ses quatre dossiers, puis configurez un nouveau chemin distinct dans `DATAOPS_CHECKPOINT_PIPELINE`. Le nouveau checkpoint ne peut pas reprendre les offsets répartis entre les quatre anciens checkpoints. Sur un checkpoint neuf, `DATAOPS_KAFKA_STARTING_OFFSETS` vaut `latest` par défaut ; `earliest` peut être choisi explicitement pour relire les messages encore retenus dans Kafka. Quand un checkpoint existe déjà, Spark reprend les offsets qu'il contient et l'option `startingOffsets` ne les remplace pas. Après perte du nouveau checkpoint, un démarrage `latest` ne garantit pas la reprise des messages antérieurs au redémarrage. Une relecture depuis `earliest` peut republier des messages Kafka ; PostgreSQL reste idempotent selon l'identité source, mais aucun exactly-once global n'est garanti.
+
+Aucun seuil d'anomalie métier n'est activé par défaut. Configurez `DATAOPS_ANOMALY_RULES_JSON` uniquement avec des seuils approuvés par l'équipe ; sa valeur doit être un objet JSON indexé par mesure, contenant les bornes et niveaux de sévérité associés. Le DataFrame d'anomalies calculé est transmis tel quel à PostgreSQL et au publisher Kafka.
+
+Le callback écrit d'abord PostgreSQL, puis `processed_data`, puis `anomalies`. Une erreur d'une sortie métier échoue le microbatch et permet à Spark de le rejouer ; les upserts PostgreSQL protègent les lignes en base, mais des doublons Kafka sont possibles si une publication avait réussi avant l'échec d'une sortie suivante. Les journaux incluent l'identifiant de requête et `batch_id`. Les métriques sont calculées et journalisées en mémoire, sans persistance. Les payloads rejetés et leurs valeurs ne sont pas conservés ; seuls leurs comptes par raison sont rapportés.
+
+### Test Kafka-Spark-PostgreSQL de bout en bout
+
+Le test complet est opt-in et exige un Kafka local, les tables PostgreSQL initialisées et la migration DATA-05-10 appliquée. Il refuse toute base autre que `dataops_test` et n'accepte que des topics distincts préfixés `dataops_test_`. Les hôtes non locaux sont refusés à moins de définir explicitement `DATAOPS_E2E_ALLOW_REMOTE_ENDPOINTS=1`. Configurez les variables suivantes avec les identifiants de votre conteneur de test (aucun mot de passe par défaut n'est fourni) :
+
+```powershell
+$env:DATAOPS_E2E_ENABLE = '1'
+$env:DATAOPS_E2E_KAFKA_BOOTSTRAP_SERVERS = 'localhost:9092'
+$env:DATAOPS_E2E_RAW_TOPIC = 'dataops_test_raw'
+$env:DATAOPS_E2E_PROCESSED_TOPIC = 'dataops_test_processed'
+$env:DATAOPS_E2E_ANOMALIES_TOPIC = 'dataops_test_anomalies'
+$env:DATAOPS_E2E_POSTGRES_HOST = 'localhost'
+$env:DATAOPS_E2E_POSTGRES_PORT = '5433'
+$env:DATAOPS_E2E_POSTGRES_DB = 'dataops_test'
+$env:DATAOPS_E2E_POSTGRES_USER = '<utilisateur du conteneur de test>'
+$env:DATAOPS_E2E_POSTGRES_PASSWORD = '<mot de passe du conteneur de test>'
+# Décommentez uniquement si les services E2E dédiés sont distants :
+# $env:DATAOPS_E2E_ALLOW_REMOTE_ENDPOINTS = '1'
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+$env:PYSPARK_PYTHON = $python
+& $python -m pytest tests/integration/test_streaming_pipeline_e2e.py -v
+```
+
+Ce test crée les topics dédiés s'ils manquent, envoie un événement valide, un événement anormal selon une règle explicitement définie dans le test et un événement au statut inactif rejeté par la validation, puis vérifie les sorties Kafka, les métriques, les lignes PostgreSQL, la relation anomalie-mesure et la reprise après redémarrage. Il nettoie uniquement les lignes PostgreSQL portant les identifiants de capteurs qu'il a générés. Il ne supprime pas les topics.
+
+Les sorties Kafka et PostgreSQL utilisent des checkpoints et transactions distincts. Le pipeline ne garantit pas une livraison exactly-once commune entre Kafka et PostgreSQL ; les vérifications d'idempotence portent sur l'identité Kafka stockée en base.
+
 ## Configuration
 
 `.env.example` documente les variables nécessaires à PostgreSQL et à Kafka. Modifiez les valeurs dans `.env` pour votre environnement local. Le fichier `.env` est ignoré par Git : ne commitez jamais de mot de passe ou de secret réel. Les valeurs fournies dans l'exemple sont réservées au développement local.
@@ -94,7 +167,7 @@ docker compose --env-file .env -f infra/docker-compose.yml down --volumes
 ## État d'avancement
 
 - Phase 1 : générateur IoT, contrat JSON, tests de validation et intégration Kafka (broker KRaft 4.1.1, topics `raw_data`/`processed_data`/`anomalies`, producteur Python) réalisés.
-- À poursuivre en phase 1 : consommateur de traitement/validation du flux, détection d'anomalies et stockage des mesures dans PostgreSQL.
+- Phase 1 : composants de lecture, validation, nettoyage, métriques, détection d'anomalies, publications Kafka et écriture PostgreSQL présents dans `src/streaming/`. Le pipeline est orchestré par une seule requête Spark ; sa validation E2E réelle dépend de l'exécution contre Kafka et PostgreSQL de test.
 - Phases suivantes : orchestration Airflow, cycle de vie MLflow, API de prédiction, catalogue et tableaux de bord.
 
 ## Développement

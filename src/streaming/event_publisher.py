@@ -47,6 +47,25 @@ def _serialize_processed_events(cleaned_events: DataFrame) -> DataFrame:
     )
 
 
+def write_processed_batch(cleaned_events: DataFrame) -> None:
+    """Write one cleaned microbatch with the streaming publisher's contract."""
+    if not isinstance(cleaned_events, DataFrame):
+        raise TypeError("cleaned_events must be a PySpark DataFrame")
+    if cleaned_events.isStreaming:
+        raise ValueError("cleaned_events must be a batch DataFrame")
+    if TOPIC_PROCESSED in {TOPIC_RAW, TOPIC_ANOMALIES}:
+        raise ValueError(
+            "TOPIC_PROCESSED must be distinct from TOPIC_RAW and TOPIC_ANOMALIES"
+        )
+
+    (
+        _serialize_processed_events(cleaned_events).write.format("kafka")
+        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
+        .option("topic", TOPIC_PROCESSED)
+        .save()
+    )
+
+
 def publish_processed_stream(
     cleaned_events: DataFrame,
     checkpoint_location: str,

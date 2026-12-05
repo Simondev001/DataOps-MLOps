@@ -10,6 +10,7 @@ from src.streaming.anomaly_publisher import (
     ANOMALY_EVENT_FIELDS,
     _serialize_anomalies,
     publish_anomaly_stream,
+    write_anomaly_batch,
 )
 from src.streaming.config import KAFKA_BOOTSTRAP_SERVERS, TOPIC_ANOMALIES
 
@@ -130,3 +131,33 @@ def test_publish_requires_streaming_dataframe_and_checkpoint():
 def test_publish_rejects_non_dataframe_input():
     with pytest.raises(TypeError, match="PySpark DataFrame"):
         publish_anomaly_stream(object(), "/tmp/checkpoint")
+
+
+def test_write_anomaly_batch_uses_same_serializer_and_batch_kafka_sink():
+    anomalies = MagicMock(spec=DataFrame)
+    anomalies.isStreaming = False
+    messages = MagicMock(spec=DataFrame)
+    writer = MagicMock()
+    writer.format.return_value = writer
+    writer.option.return_value = writer
+    messages.write = writer
+
+    with patch.object(
+        anomaly_publisher, "_serialize_anomalies", return_value=messages
+    ) as serialize:
+        write_anomaly_batch(anomalies)
+
+    serialize.assert_called_once_with(anomalies)
+    writer.format.assert_called_once_with("kafka")
+    assert writer.option.call_args_list == [
+        call("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS),
+        call("topic", TOPIC_ANOMALIES),
+    ]
+    writer.save.assert_called_once_with()
+
+
+def test_write_anomaly_batch_requires_batch_dataframe():
+    anomalies = MagicMock(spec=DataFrame)
+    anomalies.isStreaming = True
+    with pytest.raises(ValueError, match="batch DataFrame"):
+        write_anomaly_batch(anomalies)

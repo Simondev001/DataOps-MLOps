@@ -2,7 +2,11 @@ from unittest.mock import MagicMock, call
 
 from pyspark.sql import SparkSession
 
-from src.streaming.config import KAFKA_BOOTSTRAP_SERVERS, TOPIC_RAW
+from src.streaming.config import (
+    KAFKA_BOOTSTRAP_SERVERS,
+    KAFKA_STARTING_OFFSETS,
+    TOPIC_RAW,
+)
 from src.streaming.spark_streaming import create_spark_session, read_raw_stream
 
 
@@ -31,6 +35,7 @@ def test_read_raw_stream_uses_kafka_source_configuration():
     assert reader.option.call_args_list == [
         call("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS),
         call("subscribe", TOPIC_RAW),
+        call("startingOffsets", KAFKA_STARTING_OFFSETS),
     ]
     reader.load.assert_called_once_with()
     assert result is expected_stream

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from itertools import chain
 from typing import Iterator, Mapping
@@ -66,7 +66,7 @@ class PostgresSettings:
     port: int = POSTGRES_CONNECT_PORT
     database: str = POSTGRES_DB
     user: str = POSTGRES_USER
-    password: str = POSTGRES_PASSWORD
+    password: str = field(default=POSTGRES_PASSWORD, repr=False)
 
 
 def _connect(settings: PostgresSettings):

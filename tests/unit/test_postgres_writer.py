@@ -105,6 +105,12 @@ def _dataframe(columns, rows):
     return dataframe
 
 
+def test_postgres_settings_repr_does_not_expose_password():
+    settings = PostgresSettings(password="unit-test-secret")
+
+    assert "unit-test-secret" not in repr(settings)
+
+
 def test_measurement_partition_upserts_sensor_and_returns_measurement_id():
     connection = FakeConnection()
     row = _measurement_row()

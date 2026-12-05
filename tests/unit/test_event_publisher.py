@@ -25,6 +25,7 @@ from src.streaming.event_publisher import (
     PROCESSED_EVENT_FIELDS,
     _serialize_processed_events,
     publish_processed_stream,
+    write_processed_batch,
 )
 
 
@@ -183,3 +184,39 @@ def test_publish_requires_streaming_input_and_checkpoint():
     stream_events.isStreaming = True
     with pytest.raises(ValueError, match="checkpoint_location"):
         publish_processed_stream(stream_events, " ")
+
+
+def test_write_processed_batch_uses_same_serializer_and_batch_kafka_sink():
+    cleaned_events = MagicMock(spec=DataFrame)
+    cleaned_events.isStreaming = False
+    messages = MagicMock(spec=DataFrame)
+    writer = MagicMock()
+    writer.format.return_value = writer
+    writer.option.return_value = writer
+    messages.write = writer
+
+    with patch.object(
+        event_publisher, "_serialize_processed_events", return_value=messages
+    ) as serialize:
+        write_processed_batch(cleaned_events)
+
+    serialize.assert_called_once_with(cleaned_events)
+    writer.format.assert_called_once_with("kafka")
+    assert writer.option.call_args_list == [
+        call("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS),
+        call("topic", TOPIC_PROCESSED),
+    ]
+    writer.save.assert_called_once_with()
+
+
+def test_write_processed_batch_rejects_streaming_input_and_unsafe_topic():
+    stream_events = MagicMock(spec=DataFrame)
+    stream_events.isStreaming = True
+    with pytest.raises(ValueError, match="batch DataFrame"):
+        write_processed_batch(stream_events)
+
+    batch_events = MagicMock(spec=DataFrame)
+    batch_events.isStreaming = False
+    with patch.object(event_publisher, "TOPIC_PROCESSED", TOPIC_RAW):
+        with pytest.raises(ValueError, match="distinct"):
+            write_processed_batch(batch_events)

@@ -39,6 +39,21 @@ def _serialize_anomalies(anomalies: DataFrame) -> DataFrame:
     )
 
 
+def write_anomaly_batch(anomalies: DataFrame) -> None:
+    """Write one anomaly microbatch using the public eight-field contract."""
+    if not isinstance(anomalies, DataFrame):
+        raise TypeError("anomalies must be a PySpark DataFrame")
+    if anomalies.isStreaming:
+        raise ValueError("anomalies must be a batch DataFrame")
+
+    (
+        _serialize_anomalies(anomalies).write.format("kafka")
+        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
+        .option("topic", TOPIC_ANOMALIES)
+        .save()
+    )
+
+
 def publish_anomaly_stream(
     anomalies: DataFrame,
     checkpoint_location: str,
