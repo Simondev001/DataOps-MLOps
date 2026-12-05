@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from pyspark.sql import DataFrame, functions as F
-from pyspark.sql.types import NumericType, StringType
+from pyspark.sql.types import IntegerType, LongType, NumericType, StringType
 
 
 MEASUREMENT_FIELDS = (
@@ -19,6 +19,7 @@ MEASUREMENT_FIELDS = (
     "humidity",
 )
 SEVERITY_LEVELS = frozenset({"low", "medium", "high", "critical"})
+_SOURCE_IDENTITY_FIELDS = ("topic", "partition", "offset")
 
 
 @dataclass(frozen=True)
@@ -76,7 +77,9 @@ def _validate_rules(rules: Mapping[str, MeasurementThreshold]) -> None:
         raise TypeError("rules must be a mapping of measurement names to thresholds")
     unknown_fields = set(rules) - set(MEASUREMENT_FIELDS)
     if unknown_fields:
-        raise ValueError(f"rules contain unknown measurements: {sorted(unknown_fields)}")
+        raise ValueError(
+            f"rules contain unknown measurements: {sorted(unknown_fields)}"
+        )
     for field, threshold in rules.items():
         if not isinstance(field, str):
             raise TypeError("measurement names in rules must be strings")
@@ -84,11 +87,16 @@ def _validate_rules(rules: Mapping[str, MeasurementThreshold]) -> None:
             raise TypeError(f"rule for {field} must be a MeasurementThreshold")
 
 
-def _validate_events(events: DataFrame, rules: Mapping[str, MeasurementThreshold]) -> None:
+def _validate_events(
+    events: DataFrame,
+    rules: Mapping[str, MeasurementThreshold],
+) -> None:
     required_columns = {"sensor_id", "timestamp", *MEASUREMENT_FIELDS}
     missing_columns = required_columns - set(events.columns)
     if missing_columns:
-        raise ValueError(f"cleaned_events is missing columns: {sorted(missing_columns)}")
+        raise ValueError(
+            f"cleaned_events is missing columns: {sorted(missing_columns)}"
+        )
 
     if not isinstance(events.schema["sensor_id"].dataType, StringType):
         raise TypeError("cleaned_events.sensor_id must be a string")
@@ -97,6 +105,30 @@ def _validate_events(events: DataFrame, rules: Mapping[str, MeasurementThreshold
     for field in MEASUREMENT_FIELDS:
         if not isinstance(events.schema[field].dataType, NumericType):
             raise TypeError(f"cleaned_events.{field} must be numeric")
+
+    source_fields = set(_SOURCE_IDENTITY_FIELDS) & set(events.columns)
+    if source_fields and source_fields != set(_SOURCE_IDENTITY_FIELDS):
+        raise ValueError(
+            "cleaned_events must contain all Kafka source identity columns "
+            f"{list(_SOURCE_IDENTITY_FIELDS)} or none"
+        )
+    if source_fields:
+        if not isinstance(events.schema["topic"].dataType, StringType):
+            raise TypeError("cleaned_events.topic must be a string")
+        if not isinstance(events.schema["partition"].dataType, IntegerType):
+            raise TypeError("cleaned_events.partition must be an integer")
+        if not isinstance(events.schema["offset"].dataType, LongType):
+            raise TypeError("cleaned_events.offset must be a long integer")
+
+
+def _source_identity_columns(events: DataFrame) -> list:
+    if not set(_SOURCE_IDENTITY_FIELDS).issubset(events.columns):
+        return []
+    return [
+        F.col("topic").alias("source_topic"),
+        F.col("partition").alias("source_partition"),
+        F.col("offset").alias("source_offset"),
+    ]
 
 
 def detect_event_anomalies(
@@ -116,6 +148,7 @@ def detect_event_anomalies(
     _validate_events(cleaned_events, rules)
 
     anomaly_frames = []
+    source_columns = _source_identity_columns(cleaned_events)
     for measurement, threshold in rules.items():
         value = F.col(measurement)
         if threshold.lower_bound is not None:
@@ -125,6 +158,7 @@ def detect_event_anomalies(
                 .select(
                     F.col("sensor_id"),
                     F.col("timestamp"),
+                    *source_columns,
                     F.lit(measurement).alias("measurement"),
                     value.cast("double").alias("value"),
                     F.lit("below_lower_bound").alias("anomaly_type"),
@@ -143,6 +177,7 @@ def detect_event_anomalies(
                 .select(
                     F.col("sensor_id"),
                     F.col("timestamp"),
+                    *source_columns,
                     F.lit(measurement).alias("measurement"),
                     value.cast("double").alias("value"),
                     F.lit("above_upper_bound").alias("anomaly_type"),
@@ -159,6 +194,7 @@ def detect_event_anomalies(
         return cleaned_events.limit(0).select(
             F.col("sensor_id"),
             F.col("timestamp"),
+            *source_columns,
             F.lit(None).cast("string").alias("measurement"),
             F.lit(None).cast("double").alias("value"),
             F.lit(None).cast("string").alias("anomaly_type"),

@@ -5,6 +5,8 @@ import pytest
 from pyspark.sql import SparkSession
 from pyspark.sql.types import (
     DoubleType,
+    IntegerType,
+    LongType,
     StringType,
     StructField,
     StructType,
@@ -110,6 +112,26 @@ def test_detect_event_anomalies_reports_high_values_with_context(spark):
     assert row.value == 51.0
     assert row.anomaly_type == "above_upper_bound"
     assert row.severity == "high"
+    assert row.rule_code == "pm2_5_above_upper_bound"
+
+
+def test_detect_event_anomalies_preserves_kafka_identity_for_postgres(spark):
+    schema = StructType(
+        [
+            *_schema().fields,
+            StructField("topic", StringType(), nullable=False),
+            StructField("partition", IntegerType(), nullable=False),
+            StructField("offset", LongType(), nullable=False),
+        ]
+    )
+    event = (*_event(pm2_5=51.0), "raw_data", 2, 41)
+    events = spark.createDataFrame([event], schema=schema)
+
+    row = detect_event_anomalies(events, _configured_rules()).first()
+
+    assert row.source_topic == "raw_data"
+    assert row.source_partition == 2
+    assert row.source_offset == 41
     assert row.rule_code == "pm2_5_above_upper_bound"
 
 

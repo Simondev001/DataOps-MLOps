@@ -53,6 +53,14 @@ La base écoute sur `localhost:5432` par défaut. Les paramètres de connexion s
 
 Au premier démarrage avec un volume PostgreSQL vide, `sql/init.sql` crée les tables et index du projet. Les scripts d'initialisation PostgreSQL ne sont pas rejoués si le volume `postgres_data` existe déjà. Pour recréer la base après une modification du schéma, sauvegardez d'abord les données utiles, puis utilisez la commande de réinitialisation ci-dessous.
 
+Les évolutions de schéma pour une base existante sont fournies dans `sql/migrations/` et doivent être appliquées dans l'ordre. Exemple pour la migration DATA-05-10 avec les identifiants par défaut :
+
+```powershell
+Get-Content -Raw sql/migrations/001_data_05_10_postgres_idempotency.sql | docker compose --env-file .env -f infra/docker-compose.yml exec -T postgres psql -v ON_ERROR_STOP=1 -U air_quality -d air_quality
+```
+
+Adaptez `-U` et `-d` si les valeurs de `.env` ont été personnalisées. Le dépôt ne lance pas encore les migrations automatiquement.
+
 ## Configuration
 
 `.env.example` documente les variables nécessaires à PostgreSQL et à Kafka. Modifiez les valeurs dans `.env` pour votre environnement local. Le fichier `.env` est ignoré par Git : ne commitez jamais de mot de passe ou de secret réel. Les valeurs fournies dans l'exemple sont réservées au développement local.
