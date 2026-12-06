@@ -237,3 +237,18 @@ def test_measurement_threshold_configuration_is_validated(spark):
     with pytest.raises(ValueError, match="unknown measurements"):
         detect_event_anomalies(events, {"pressure": MeasurementThreshold()})
 
+
+def test_measurement_threshold_rejects_integer_overflow():
+    for bound_name, severity_name in (
+        ("lower_bound", "lower_severity"),
+        ("upper_bound", "upper_severity"),
+    ):
+        with pytest.raises(ValueError, match=f"{bound_name} must be finite"):
+            MeasurementThreshold(
+                **{bound_name: 10**1000, severity_name: "high"}
+            )
+
+
+@pytest.mark.parametrize("upper_bound", [50, 50.5])
+def test_measurement_threshold_accepts_normal_integer_and_float_bounds(upper_bound):
+    MeasurementThreshold(upper_bound=upper_bound, upper_severity="high")

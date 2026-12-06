@@ -53,7 +53,11 @@ def _validate_bound(value: float | None, name: str) -> None:
         return
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be a finite number or None")
-    if not math.isfinite(value):
+    try:
+        is_finite = math.isfinite(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be finite") from exc
+    if not is_finite:
         raise ValueError(f"{name} must be finite")
 
 

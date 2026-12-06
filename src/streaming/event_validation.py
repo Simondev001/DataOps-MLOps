@@ -31,6 +31,19 @@ class _DuplicateJSONKeyError(ValueError):
     """Raised when a JSON object contains an ambiguous duplicate key."""
 
 
+class _JSONIntegerLimitError(ValueError):
+    """Raised when a JSON integer exceeds Python's conversion digit limit."""
+
+
+def _parse_json_integer(value: str) -> int:
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise _JSONIntegerLimitError(
+            "JSON integer exceeds Python's maximum conversion digit limit"
+        ) from exc
+
+
 def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
@@ -62,7 +75,13 @@ def _validate_payload(
         )
 
     try:
-        event = json.loads(raw_json, object_pairs_hook=_object_without_duplicate_keys)
+        event = json.loads(
+            raw_json,
+            object_pairs_hook=_object_without_duplicate_keys,
+            parse_int=_parse_json_integer,
+        )
+    except _JSONIntegerLimitError as exc:
+        return None, str(exc)
     except _DuplicateJSONKeyError as exc:
         return None, str(exc)
     except json.JSONDecodeError as exc:

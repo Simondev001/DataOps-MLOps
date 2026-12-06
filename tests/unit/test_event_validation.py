@@ -6,6 +6,7 @@ import pytest
 from pyspark.sql import SparkSession
 from pyspark.sql.types import StructType
 
+from src.ingestion.sensor_generator import validate_event
 from src.streaming.event_validation import validate_event_stream
 
 
@@ -166,3 +167,68 @@ def test_validate_event_stream_requires_kafka_value_column(spark):
 
     with pytest.raises(ValueError, match="value"):
         validate_event_stream(source)
+
+
+def test_validate_event_stream_rejects_very_large_json_integers(spark):
+    large_latitude = _valid_event()
+    large_latitude["location"]["lat"] = 10**1000
+    large_longitude = _valid_event()
+    large_longitude["location"]["lon"] = 10**1000
+    large_measurement = _valid_event()
+    large_measurement["measurements"]["pm2_5"] = 10**1000
+    cases = [
+        ("large_latitude", large_latitude),
+        ("large_longitude", large_longitude),
+        ("large_measurement", large_measurement),
+    ]
+
+    for _, event in cases:
+        with pytest.raises(ValueError, match="nombre fini"):
+            validate_event(event)
+
+    source = spark.createDataFrame(
+        _kafka_rows([_record(case, event) for case, event in cases]),
+        ["case", "value"],
+    )
+
+    result = validate_event_stream(source)
+    invalid = {
+        row["case"]: row["rejection_reason"]
+        for row in result.invalid_events.select("case", "rejection_reason").collect()
+    }
+
+    assert set(invalid) == {case for case, _ in cases}
+    assert all(reason for reason in invalid.values())
+    assert result.valid_events.count() == 0
+
+
+def test_validate_event_stream_rejects_integer_over_python_digit_limit(spark):
+    oversized_integer = "9" * 5000
+    oversized_payload = (
+        '{"sensor_id":"CAP_999","timestamp":"2026-01-01T12:00:00Z",'
+        '"location":{"lat":'
+        + oversized_integer
+        + ',"lon":-9.6},"measurements":{"pm2_5":12.3,"pm10":24.5,'
+        '"no2":18.2,"o3":35.1,"temperature":22.4,"humidity":55.0},'
+        '"status":"active"}'
+    ).encode("utf-8")
+    source = spark.createDataFrame(
+        _kafka_rows(
+            [
+                ("over_digit_limit", oversized_payload),
+                _record("valid", _valid_event()),
+            ]
+        ),
+        ["case", "value"],
+    )
+
+    result = validate_event_stream(source)
+    invalid = {
+        row["case"]: row["rejection_reason"]
+        for row in result.invalid_events.select("case", "rejection_reason").collect()
+    }
+    valid_cases = {row["case"] for row in result.valid_events.select("case").collect()}
+
+    assert set(invalid) == {"over_digit_limit"}
+    assert "digit limit" in invalid["over_digit_limit"]
+    assert valid_cases == {"valid"}
