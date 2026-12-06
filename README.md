@@ -1,224 +1,148 @@
+
 # Air Quality DataOps/MLOps
 
-Plateforme universitaire de surveillance de la qualité de l'air. Le dépôt fournit PostgreSQL, Kafka, un générateur de capteurs IoT et une API de diffusion en temps réel.
+## Présentation
+
+Air Quality DataOps/MLOps est un projet universitaire visant à concevoir une plateforme intelligente de surveillance de la qualité de l'air à partir de données générées par des capteurs IoT.
+
+La plateforme permet de collecter, transmettre, traiter, valider et stocker les mesures environnementales afin de faciliter leur exploitation et la détection des anomalies.
+
+## Objectifs
+
+- Simuler des capteurs IoT et générer des mesures de qualité de l'air.
+- Collecter les événements en temps réel.
+- Assurer la validation et le nettoyage des données.
+- Détecter les anomalies.
+- Stocker les données dans une base PostgreSQL.
+- Préparer l'intégration des outils DataOps et MLOps.
+
+## Technologies utilisées
+
+| Technologie | Rôle |
+|---|---|
+| Python | Développement |
+| Apache Kafka | Transmission des événements |
+| Apache Spark | Traitement des flux |
+| PostgreSQL | Stockage des données |
+| Docker Compose | Gestion des services |
+| Pytest | Tests |
+| FastAPI | API du simulateur IoT |
+
+## Architecture du projet
+
+Le fonctionnement général repose sur les étapes suivantes :
+
+1. **Ingestion :** génération des données à partir des capteurs IoT simulés.
+2. **Streaming :** transmission des événements avec Kafka.
+3. **Processing :** validation, nettoyage, calcul des métriques et détection des anomalies avec Spark.
+4. **Storage :** stockage des mesures et des anomalies dans PostgreSQL.
+5. **Exploitation :** préparation des futures fonctionnalités d'analyse et de prédiction.
+
 ## Prérequis
 
 - Git
-- Python 3.11 ou plus récent
-- Docker Desktop avec Docker Compose v2
+- Python 3.11 ou supérieur
+- Docker Desktop
+- Docker Compose v2
 
-Vérifier les installations :
+## Installation et démarrage
 
-```powershell
-py --version
-docker --version
-docker compose version
-```
+Depuis la racine du projet, sous Windows PowerShell :
 
-## Démarrage rapide (Windows PowerShell)
-
-Depuis la racine du dépôt :
-
-1. Créer le fichier local de configuration à partir du modèle :
-
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-
-2. Démarrer PostgreSQL et Kafka :
-
-   ```powershell
-   docker compose --env-file .env -f infra/docker-compose.yml up -d
-   docker compose --env-file .env -f infra/docker-compose.yml ps
-   ```
-
-   Le broker Kafka écoute sur `localhost:9092`. Voir la section « Kafka (streaming) » pour créer les topics et publier les événements.
-
-3. Créer et activer l'environnement Python :
-
-   ```powershell
-   py -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   py -m pip install --upgrade pip
-   py -m pip install -r requirements.txt
-   ```
-
-4. Vérifier que PostgreSQL répond :
-
-   ```powershell
-   docker compose --env-file .env -f infra/docker-compose.yml exec postgres pg_isready -U air_quality -d air_quality
-   ```
-
-La base écoute sur `localhost:5432` par défaut. Les paramètres de connexion se trouvent dans `.env`; adaptez la commande de vérification si vous changez l'utilisateur ou le nom de la base.
-
-Au premier démarrage avec un volume PostgreSQL vide, `sql/init.sql` crée les tables et index du projet. Les scripts d'initialisation PostgreSQL ne sont pas rejoués si le volume `postgres_data` existe déjà. Pour recréer la base après une modification du schéma, sauvegardez d'abord les données utiles, puis utilisez la commande de réinitialisation ci-dessous.
-
-## Configuration
-
-`.env.example` documente les variables nécessaires à PostgreSQL et à Kafka. Modifiez les valeurs dans `.env` pour votre environnement local. Le fichier `.env` est ignoré par Git : ne commitez jamais de mot de passe ou de secret réel. Les valeurs fournies dans l'exemple sont réservées au développement local.
-
-## Arrêter et réinitialiser l'infrastructure
-
-Les commandes suivantes arrêtent tous les services (PostgreSQL et Kafka).
-
-Arrêter les conteneurs en conservant les données :
+**1. Préparer la configuration**
 
 ```powershell
-docker compose --env-file .env -f infra/docker-compose.yml down
+Copy-Item .env.example .env
 ```
 
-Supprimer aussi les volumes et toutes les données locales (PostgreSQL et Kafka) :
-
-```powershell
-docker compose --env-file .env -f infra/docker-compose.yml down --volumes
-```
-
-## Structure
-
-- `infra/` : services locaux Docker Compose (PostgreSQL, Kafka)
-- `src/ingestion/` : simulateur de capteurs IoT
-- `src/streaming/` : producteur et consommateur Kafka
-- `src/` : code applicatif organisé par domaine
-- `airflow/dags/` : futurs DAGs d'orchestration
-- `tests/` : tests unitaires et d'intégration
-- `docs/` : documentation du projet
-
-## État d'avancement
-
-- Phase 1 : générateur IoT, contrat JSON, tests de validation et intégration Kafka (broker KRaft 4.1.1, topics `raw_data`/`processed_data`/`anomalies`, producteur Python) réalisés.
-- À poursuivre en phase 1 : consommateur de traitement/validation du flux, détection d'anomalies et stockage des mesures dans PostgreSQL.
-- Phases suivantes : orchestration Airflow, cycle de vie MLflow, API de prédiction, catalogue et tableaux de bord.
-
-## Développement
-
-Le travail se fait sur des branches `feature/*`, `fix/*` ou `docs/*`, puis est intégré à `develop` par Pull Request. `main` est réservée aux versions stables. Aucun push direct vers `main`.
-
-## Simulateur IoT
-
-### API de génération en temps réel
-
-L'API expose l'inventaire des capteurs et un flux continu Server-Sent Events
-(SSE). Après installation des dépendances, démarrer le service depuis la racine :
-
-```powershell
-py -m src.ingestion.sensor_api
-```
-
-- `GET http://localhost:8000/health` : état du service ;
-- `GET http://localhost:8000/sensors?count=5` : inventaire simulé ;
-- `GET http://localhost:8000/events?sensor_count=5&interval_seconds=1` : flux SSE continu.
-
-Les paramètres `anomaly_probability` et `missing_probability` (de 0 à 1)
-permettent de régler les défauts simulés, par exemple
-`/events?sensor_count=5&interval_seconds=2&anomaly_probability=0.05&missing_probability=0.02`.
-Le flux peut être consommé avec un client SSE ou `curl -N` ; fermer la connexion
-arrête la diffusion pour ce client. La documentation interactive est disponible
-sur `http://localhost:8000/docs`.
-
-Le module `src/ingestion/sensor_generator.py` génère des capteurs autour d'Agadir
-et leurs événements JSON Lines. Chaque événement respecte le contrat du sujet :
-
-- `sensor_id` : identifiant du capteur ;
-- `timestamp` : date ISO 8601 en UTC ;
-- `location` : objet avec `lat` et `lon` ;
-- `measurements` : `pm2_5`, `pm10`, `no2`, `o3` (µg/m³), `temperature` (°C) et `humidity` (%) ;
-- `status` : `active` pour les événements émis.
-
-Les valeurs suivent des variations journalières et saisonnières simplifiées :
-pointes de trafic le matin et le soir, ozone en journée, et températures et
-humidités qui évoluent avec l'heure et la saison. Les mesures successives sont
-corrélées pour éviter des changements brusques dus au seul bruit aléatoire.
-Des pics de pollution et des défauts de capteur (décalage de température ou
-d'humidité) sont simulés occasionnellement. Chaque mesure peut aussi être
-absente (`null` en JSON). Ces données restent synthétiques et ne sont pas
-calibrées sur des relevés météorologiques ou de pollution réels d'Agadir.
-Par défaut, la probabilité est de 2 % par mesure pour une anomalie et de 1 %
-pour une valeur manquante ; ces taux sont configurables avec
-`--anomaly-probability` et `--missing-probability` (entre 0 et 1). Le générateur ignore les capteurs inactifs. Pour
-respecter ce contrat, le consommateur devra décomposer `measurements` avant
-l'insertion dans `air_quality_measurements` ; `timestamp` correspond à la
-colonne SQL `measured_at`, et `location` aux coordonnées du capteur.
-
-Depuis la racine du dépôt, lancer la capture simulée :
-
-```powershell
-py -m src.ingestion.sensor_generator --sensors 5 --events-per-sensor 10 --interval-seconds 60 --missing-probability 0.01 --anomaly-probability 0.02
-```
-
-La commande écrit un événement JSON par ligne dans la sortie standard. Pour
-lancer les tests du projet :
-
-```powershell
-py -m pytest -q
-```
-
-`validate_event(event)` vérifie le contrat. Les fonctions `generate_event`,
-`generate_events` et `simulate_capture` sont importables pour l'intégration.
-
-## Kafka (streaming)
-
-Le projet utilise un broker Apache Kafka 4.1.1 en mode KRaft (sans ZooKeeper),
-exécuté via Docker Compose. Il sert de couche de messagerie entre le simulateur
-IoT et les traitements streaming.
-
-### Démarrer le broker
-
-Le service `kafka` est défini dans `infra/docker-compose.yml` et démarre en
-même temps que PostgreSQL :
+**2. Démarrer les services**
 
 ```powershell
 docker compose --env-file .env -f infra/docker-compose.yml up -d
-docker compose --env-file .env -f infra/docker-compose.yml ps
 ```
 
-Vérifier la disponibilité du broker :
+**3. Installer les dépendances Python**
 
 ```powershell
-docker inspect --format='{{.State.Health.Status}}' air-quality-kafka
-docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+py -m pip install -r requirements.txt
 ```
 
-Le broker écoute sur `localhost:9092`.
-
-### Créer les topics
-
-Trois topics sont requis : `raw_data`, `processed_data` et `anomalies`.
+**4. Créer les topics Kafka**
 
 ```powershell
-docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic raw_data --partitions 3 --replication-factor 1
-docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic processed_data --partitions 3 --replication-factor 1
-docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic anomalies --partitions 3 --replication-factor 1
+py -m src.streaming.kafka_producer --create-topics --events-per-sensor 0
 ```
 
-Vérifier la liste des topics :
+**5. Lancer le pipeline Spark**
 
 ```powershell
-docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+py -m src.streaming.pipeline
 ```
 
-### Publier les événements du simulateur dans `raw_data`
+Après le démarrage du pipeline, lancer le producteur dans un autre terminal :
 
 ```powershell
 py -m src.streaming.kafka_producer --sensors 5 --events-per-sensor 10
 ```
 
-L'option `--create-topics` crée automatiquement les trois topics s'ils
-n'existent pas encore :
+## API du simulateur IoT
+
+L'API peut être démarrée avec :
 
 ```powershell
-py -m src.streaming.kafka_producer --create-topics --sensors 5 --events-per-sensor 10
+py -m src.ingestion.sensor_api
 ```
 
-### Lire les messages (test)
+Principaux endpoints :
 
-Avec le consommateur Python :
+- `GET /health` : vérification du service.
+- `GET /sensors` : liste des capteurs.
+- `GET /events` : diffusion des événements en temps réel (SSE).
+
+Documentation interactive : `http://localhost:8000/docs`.
+
+## Tests
+
+Pour exécuter les tests du projet :
 
 ```powershell
-py -m src.streaming.kafka_consumer --topic raw_data --max-messages 10
+py -m pytest -q
 ```
 
-Ou avec le consommateur en console intégré au conteneur Kafka :
+Les tests d'intégration nécessitent une configuration spécifique des services Kafka et PostgreSQL.
 
-```powershell
-docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic raw_data --from-beginning --max-messages 10
+## Structure du projet
+
+```text
+├── airflow/
+├── docs/
+├── infra/
+├── sql/
+│   └── migrations/
+├── src/
+│   ├── ingestion/
+│   └── streaming/
+├── tests/
+├── .env.example
+├── requirements.txt
+└── README.md
 ```
+
+## État d'avancement
+
+- Génération et simulation des données IoT.
+- Intégration de Kafka pour la transmission des événements.
+- Traitement des flux avec Spark Structured Streaming.
+- Validation, nettoyage et détection des anomalies.
+- Stockage des données dans PostgreSQL.
+- Tests unitaires et tests d'intégration.
+
+Les prochaines étapes concernent notamment l'orchestration avec Airflow, le suivi des modèles avec MLflow, l'API de prédiction et la visualisation des résultats.
+
+## Collaboration
+
+Le développement est organisé autour de branches `feature/*`, `fix/*` et `docs/*`.
+
+Les modifications sont proposées par Pull Request vers `develop`. La branche `main` est réservée aux versions stables.
