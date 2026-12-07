@@ -177,13 +177,6 @@ def generate_events(sensor_id: str, count: int, *, start_at: datetime | None = N
     return events
 
 
-def _is_finite_number(value: int | float) -> bool:
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
-
-
 def validate_event(event: Any) -> None:
     """Valide le contrat d'un événement. Lève ValueError en cas d'écart."""
     if not isinstance(event, dict):
@@ -211,11 +204,7 @@ def validate_event(event: Any) -> None:
         raise ValueError("location doit contenir uniquement lat et lon.")
     for field, minimum, maximum in (("lat", -90, 90), ("lon", -180, 180)):
         value = location[field]
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not _is_finite_number(value)
-        ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"location.{field} doit être un nombre fini.")
         if not minimum <= value <= maximum:
             raise ValueError(f"location.{field} est hors limites.")
@@ -227,11 +216,7 @@ def validate_event(event: Any) -> None:
         value = measurements[field]
         if value is None:
             continue
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not _is_finite_number(value)
-        ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"{field} doit être un nombre fini.")
         if field != "temperature" and value < 0:
             raise ValueError(f"{field} ne peut pas être négatif.")
