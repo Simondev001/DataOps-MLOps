@@ -1,69 +1,18 @@
 import json
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import Mock
 
+import pandas as pd
 import pytest
-from pyspark.sql import DataFrame, SparkSession
-from pyspark.sql.types import DoubleType, StringType, StructField, StructType
 
-import src.streaming.anomaly_publisher as anomaly_publisher
 from src.streaming.anomaly_publisher import (
-    ANOMALY_EVENT_FIELDS,
     _serialize_anomalies,
-    publish_anomaly_stream,
     write_anomaly_batch,
 )
-from src.streaming.config import KAFKA_BOOTSTRAP_SERVERS, TOPIC_ANOMALIES
+from src.streaming.config import TOPIC_ANOMALIES
 
 
-@pytest.fixture(scope="module")
-def spark():
-    session = (
-        SparkSession.builder.master("local[1]")
-        .appName("anomaly-publisher-tests")
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
-    yield session
-    session.stop()
-
-
-def _schema():
-    return StructType(
-        [
-            StructField("sensor_id", StringType(), nullable=False),
-            StructField("timestamp", StringType(), nullable=False),
-            StructField("measurement", StringType(), nullable=False),
-            StructField("value", DoubleType(), nullable=False),
-            StructField("anomaly_type", StringType(), nullable=False),
-            StructField("severity", StringType(), nullable=False),
-            StructField("rule_code", StringType(), nullable=False),
-            StructField("description", StringType(), nullable=False),
-        ]
-    )
-
-
-def _anomaly():
-    return (
-        "CAP_001",
-        "2026-01-01T12:00:00Z",
-        "pm2_5",
-        51.0,
-        "above_upper_bound",
-        "high",
-        "pm2_5_above_upper_bound",
-        "pm2_5 above configured upper bound 50.0",
-    )
-
-
-def test_serialization_uses_sensor_id_key_and_eight_anomaly_fields(spark):
-    source = spark.createDataFrame([_anomaly()], schema=_schema())
-
-    message = _serialize_anomalies(source).first()
-
-    assert message.key == "CAP_001"
-    payload = json.loads(message.value)
-    assert tuple(payload) == ANOMALY_EVENT_FIELDS
-    assert payload == {
+def _anomaly(**updates):
+    row = {
         "sensor_id": "CAP_001",
         "timestamp": "2026-01-01T12:00:00Z",
         "measurement": "pm2_5",
@@ -72,92 +21,85 @@ def test_serialization_uses_sensor_id_key_and_eight_anomaly_fields(spark):
         "severity": "high",
         "rule_code": "pm2_5_above_upper_bound",
         "description": "pm2_5 above configured upper bound 50.0",
+        "source_topic": "raw_data",
+        "source_partition": 2,
+        "source_offset": 41,
     }
-    assert "detected_at" not in payload
-    assert "measurement_id" not in payload
+    row.update(updates)
+    return row
 
 
-def test_serialization_rejects_missing_anomaly_fields(spark):
-    source = spark.createDataFrame(
-        [("CAP_001", "2026-01-01T12:00:00Z")],
-        ["sensor_id", "timestamp"],
+class _Future:
+    def __init__(self, error=None):
+        self.error = error
+
+    def get(self, timeout):
+        if self.error:
+            raise self.error
+
+
+def test_serialization_uses_existing_eight_field_contract_and_source_identity():
+    message = _serialize_anomalies(pd.DataFrame([_anomaly()]))[0]
+
+    assert message["key"] == "CAP_001"
+    assert tuple(message["value"]) == (
+        "sensor_id",
+        "timestamp",
+        "measurement",
+        "value",
+        "anomaly_type",
+        "severity",
+        "rule_code",
+        "description",
     )
+    assert json.loads(json.dumps(message["value"]))["rule_code"] == (
+        "pm2_5_above_upper_bound"
+    )
+    assert message["headers"] == [
+        ("source_topic", b"raw_data"),
+        ("source_partition", b"2"),
+        ("source_offset", b"41"),
+    ]
 
+
+def test_serialization_rejects_missing_anomaly_fields_or_identity():
     with pytest.raises(ValueError, match="missing fields"):
-        _serialize_anomalies(source)
+        _serialize_anomalies(pd.DataFrame([{"sensor_id": "CAP_001"}]))
+    with pytest.raises(ValueError, match="source identity"):
+        _serialize_anomalies(
+            pd.DataFrame([{key: value for key, value in _anomaly().items()
+                           if key != "source_offset"}])
+        )
 
 
-def test_publish_anomaly_stream_configures_kafka_sink_and_returns_query():
-    anomalies = MagicMock(spec=DataFrame)
-    anomalies.isStreaming = True
-    messages = MagicMock(spec=DataFrame)
-    writer = MagicMock()
-    writer.format.return_value = writer
-    writer.option.return_value = writer
-    messages.writeStream = writer
-    expected_query = object()
-    writer.start.return_value = expected_query
+def test_write_anomaly_batch_waits_for_confirmed_sends_and_flushes():
+    producer = Mock()
+    producer.send.return_value = _Future()
 
-    with patch.object(
-        anomaly_publisher,
-        "_serialize_anomalies",
-        return_value=messages,
-    ) as serialize:
-        result = publish_anomaly_stream(anomalies, "/var/lib/spark/checkpoints/anomalies")
+    count = write_anomaly_batch(pd.DataFrame([_anomaly()]), producer)
 
-    serialize.assert_called_once_with(anomalies)
-    writer.format.assert_called_once_with("kafka")
-    assert writer.option.call_args_list == [
-        call("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS),
-        call("topic", TOPIC_ANOMALIES),
-        call("checkpointLocation", "/var/lib/spark/checkpoints/anomalies"),
-    ]
-    writer.start.assert_called_once_with()
-    assert result is expected_query
+    assert count == 1
+    producer.send.assert_called_once_with(
+        TOPIC_ANOMALIES,
+        key="CAP_001",
+        value=_serialize_anomalies(pd.DataFrame([_anomaly()]))[0]["value"],
+        headers=[
+            ("source_topic", b"raw_data"),
+            ("source_partition", b"2"),
+            ("source_offset", b"41"),
+        ],
+    )
+    producer.flush.assert_called_once_with()
 
 
-def test_publish_requires_streaming_dataframe_and_checkpoint():
-    batch_anomalies = MagicMock(spec=DataFrame)
-    batch_anomalies.isStreaming = False
-    with pytest.raises(ValueError, match="streaming DataFrame"):
-        publish_anomaly_stream(batch_anomalies, "/tmp/checkpoint")
+def test_write_anomaly_batch_propagates_publish_failure_and_handles_empty_batch():
+    producer = Mock()
+    producer.send.return_value = _Future(RuntimeError("Kafka unavailable"))
 
-    streaming_anomalies = MagicMock(spec=DataFrame)
-    streaming_anomalies.isStreaming = True
-    with pytest.raises(ValueError, match="checkpoint_location"):
-        publish_anomaly_stream(streaming_anomalies, " ")
+    with pytest.raises(RuntimeError, match="Kafka unavailable"):
+        write_anomaly_batch(pd.DataFrame([_anomaly()]), producer)
+    producer.flush.assert_not_called()
 
-
-def test_publish_rejects_non_dataframe_input():
-    with pytest.raises(TypeError, match="PySpark DataFrame"):
-        publish_anomaly_stream(object(), "/tmp/checkpoint")
-
-
-def test_write_anomaly_batch_uses_same_serializer_and_batch_kafka_sink():
-    anomalies = MagicMock(spec=DataFrame)
-    anomalies.isStreaming = False
-    messages = MagicMock(spec=DataFrame)
-    writer = MagicMock()
-    writer.format.return_value = writer
-    writer.option.return_value = writer
-    messages.write = writer
-
-    with patch.object(
-        anomaly_publisher, "_serialize_anomalies", return_value=messages
-    ) as serialize:
-        write_anomaly_batch(anomalies)
-
-    serialize.assert_called_once_with(anomalies)
-    writer.format.assert_called_once_with("kafka")
-    assert writer.option.call_args_list == [
-        call("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS),
-        call("topic", TOPIC_ANOMALIES),
-    ]
-    writer.save.assert_called_once_with()
-
-
-def test_write_anomaly_batch_requires_batch_dataframe():
-    anomalies = MagicMock(spec=DataFrame)
-    anomalies.isStreaming = True
-    with pytest.raises(ValueError, match="batch DataFrame"):
-        write_anomaly_batch(anomalies)
+    empty_producer = Mock()
+    assert write_anomaly_batch(pd.DataFrame(), empty_producer) == 0
+    empty_producer.send.assert_not_called()

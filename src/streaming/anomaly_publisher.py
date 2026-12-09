@@ -1,76 +1,94 @@
-"""Publish detected sensor anomalies to the Kafka anomalies topic."""
+"""Publish detected anomalies to the Kafka anomalies topic."""
 
 from __future__ import annotations
 
-from pyspark.sql import DataFrame, functions as F
-from pyspark.sql.streaming import StreamingQuery
+from numbers import Integral
 
-from src.streaming.config import KAFKA_BOOTSTRAP_SERVERS, TOPIC_ANOMALIES
+import pandas as pd
 
-
-ANOMALY_EVENT_FIELDS = (
-    "sensor_id",
-    "timestamp",
-    "measurement",
-    "value",
-    "anomaly_type",
-    "severity",
-    "rule_code",
-    "description",
-)
+from src.streaming.config import TOPIC_ANOMALIES
+from src.streaming.event_schema import ANOMALY_EVENT_FIELDS
 
 
-def _serialize_anomalies(anomalies: DataFrame) -> DataFrame:
-    """Select the anomaly contract and serialize it as Kafka key/value."""
+def _json_value(value):
+    if value is None or pd.isna(value):
+        return None
+    if hasattr(value, "item"):
+        return value.item()
+    return value
+
+
+def _serialize_anomalies(anomalies: pd.DataFrame) -> list[dict]:
+    if not isinstance(anomalies, pd.DataFrame):
+        raise TypeError("anomalies must be a Pandas DataFrame")
+    if anomalies.empty:
+        return []
     missing_fields = set(ANOMALY_EVENT_FIELDS) - set(anomalies.columns)
     if missing_fields:
         raise ValueError(
             "anomalies is missing fields required for the anomalies topic: "
             f"{sorted(missing_fields)}"
         )
+    missing_identity = {
+        "source_topic",
+        "source_partition",
+        "source_offset",
+    } - set(anomalies.columns)
+    if missing_identity:
+        raise ValueError(
+            "anomalies is missing Kafka source identity fields: "
+            f"{sorted(missing_identity)}"
+        )
 
-    anomaly_json = F.to_json(
-        F.struct(*(F.col(field) for field in ANOMALY_EVENT_FIELDS)),
-        options={"ignoreNullFields": "false"},
-    )
-    return anomalies.select(
-        F.col("sensor_id").cast("string").alias("key"),
-        anomaly_json.alias("value"),
-    )
+    messages = []
+    for row in anomalies.to_dict(orient="records"):
+        payload = {field: _json_value(row[field]) for field in ANOMALY_EVENT_FIELDS}
+        sensor_id = payload["sensor_id"]
+        source_topic = row["source_topic"]
+        partition = row["source_partition"]
+        offset = row["source_offset"]
+        if not isinstance(sensor_id, str) or not sensor_id:
+            raise ValueError("anomaly requires a non-empty sensor_id")
+        if not isinstance(source_topic, str) or not source_topic:
+            raise ValueError("anomaly is missing its Kafka source topic")
+        if (
+            isinstance(partition, bool)
+            or not isinstance(partition, Integral)
+            or partition < 0
+        ):
+            raise ValueError("anomaly has an invalid Kafka source partition")
+        if isinstance(offset, bool) or not isinstance(offset, Integral) or offset < 0:
+            raise ValueError("anomaly has an invalid Kafka source offset")
+        messages.append(
+            {
+                "key": sensor_id,
+                "value": payload,
+                "headers": [
+                    ("source_topic", source_topic.encode("utf-8")),
+                    ("source_partition", str(int(partition)).encode("ascii")),
+                    ("source_offset", str(int(offset)).encode("ascii")),
+                ],
+            }
+        )
+    return messages
 
 
-def write_anomaly_batch(anomalies: DataFrame) -> None:
-    """Write one anomaly microbatch using the public eight-field contract."""
-    if not isinstance(anomalies, DataFrame):
-        raise TypeError("anomalies must be a PySpark DataFrame")
-    if anomalies.isStreaming:
-        raise ValueError("anomalies must be a batch DataFrame")
+def write_anomaly_batch(anomalies: pd.DataFrame, producer) -> int:
+    """Send one anomaly batch and propagate all Kafka delivery failures."""
+    messages = _serialize_anomalies(anomalies)
+    if not messages:
+        return 0
 
-    (
-        _serialize_anomalies(anomalies).write.format("kafka")
-        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
-        .option("topic", TOPIC_ANOMALIES)
-        .save()
-    )
-
-
-def publish_anomaly_stream(
-    anomalies: DataFrame,
-    checkpoint_location: str,
-) -> StreamingQuery:
-    """Start a Spark Structured Streaming Kafka sink for detected anomalies."""
-    if not isinstance(anomalies, DataFrame):
-        raise TypeError("anomalies must be a PySpark DataFrame")
-    if not anomalies.isStreaming:
-        raise ValueError("anomalies must be a streaming DataFrame")
-    if not isinstance(checkpoint_location, str) or not checkpoint_location.strip():
-        raise ValueError("checkpoint_location must be a non-empty string")
-
-    kafka_messages = _serialize_anomalies(anomalies)
-    return (
-        kafka_messages.writeStream.format("kafka")
-        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
-        .option("topic", TOPIC_ANOMALIES)
-        .option("checkpointLocation", checkpoint_location)
-        .start()
-    )
+    futures = [
+        producer.send(
+            TOPIC_ANOMALIES,
+            key=message["key"],
+            value=message["value"],
+            headers=message["headers"],
+        )
+        for message in messages
+    ]
+    for future in futures:
+        future.get(timeout=10)
+    producer.flush()
+    return len(futures)

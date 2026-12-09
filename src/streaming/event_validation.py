@@ -1,30 +1,26 @@
-"""Validation and separation of JSON events consumed from Kafka."""
+"""Decode and validate Kafka records before batch processing."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 import json
 from typing import Any, NamedTuple
 
-from pyspark.sql import DataFrame, functions as F
-from pyspark.sql.types import StringType, StructField, StructType
+import pandas as pd
 
 from src.ingestion.sensor_generator import validate_event
-from src.streaming.event_schema import EVENT_SCHEMA
+from src.streaming.event_schema import SOURCE_METADATA_FIELDS
 
 
 class EventValidationResult(NamedTuple):
-    """The conforming events and rejected Kafka records."""
+    """Validated event objects and records rejected with a reason."""
 
-    valid_events: DataFrame
-    invalid_events: DataFrame
+    valid_events: pd.DataFrame
+    invalid_events: pd.DataFrame
 
 
-_VALIDATION_RESULT_SCHEMA = StructType(
-    [
-        StructField("event", EVENT_SCHEMA, nullable=True),
-        StructField("rejection_reason", StringType(), nullable=True),
-    ]
-)
+_VALID_COLUMNS = ("event", *SOURCE_METADATA_FIELDS)
+_INVALID_COLUMNS = ("value", "rejection_reason", *SOURCE_METADATA_FIELDS)
 
 
 class _DuplicateJSONKeyError(ValueError):
@@ -56,7 +52,7 @@ def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, An
 def _validate_payload(
     payload: bytes | bytearray | str | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Decode a Kafka value and apply the existing event contract validator."""
+    """Decode a Kafka value and apply the DATA-03 event contract."""
     if payload is None:
         return None, "Kafka value is null"
 
@@ -95,35 +91,61 @@ def _validate_payload(
     return event, None
 
 
-_validate_payload_udf = F.udf(_validate_payload, _VALIDATION_RESULT_SCHEMA)
+def _record_field(record: Any, name: str, default: Any = None) -> Any:
+    if isinstance(record, Mapping):
+        return record.get(name, default)
+    return getattr(record, name, default)
 
 
-def validate_event_stream(kafka_events: DataFrame) -> EventValidationResult:
-    """Validate Kafka ``value`` payloads and return valid and rejected records.
+def _source_metadata(record: Any) -> dict[str, Any]:
+    return {
+        "topic": _record_field(record, "topic"),
+        "partition": _record_field(record, "partition"),
+        "offset": _record_field(record, "offset"),
+        "key": _record_field(record, "key"),
+        "kafka_timestamp": _record_field(record, "timestamp"),
+    }
 
-    Both results retain the original Kafka columns. ``valid_events`` adds an
-    ``event`` struct matching :data:`EVENT_SCHEMA`; ``invalid_events`` adds a
-    ``rejection_reason`` string so rejected records are not silently dropped.
-    """
-    if "value" not in kafka_events.columns:
-        raise ValueError("Kafka input DataFrame must contain a 'value' column")
 
-    validation_column = "__dataops_event_validation"
-    validated = kafka_events.withColumn(
-        validation_column,
-        _validate_payload_udf(F.col("value")),
+def _source_identity_error(metadata: Mapping[str, Any]) -> str | None:
+    if not isinstance(metadata["topic"], str) or not metadata["topic"]:
+        return "Kafka record has an invalid source topic"
+    partition = metadata["partition"]
+    if isinstance(partition, bool) or not isinstance(partition, int) or partition < 0:
+        return "Kafka record has an invalid source partition"
+    offset = metadata["offset"]
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        return "Kafka record has an invalid source offset"
+    return None
+
+
+def validate_event_stream(kafka_events: Iterable[Any]) -> EventValidationResult:
+    """Validate a batch of Kafka records, retaining source identity for each."""
+    try:
+        records = iter(kafka_events)
+    except TypeError as exc:
+        raise TypeError("kafka_events must be an iterable of Kafka records") from exc
+
+    valid_rows = []
+    invalid_rows = []
+    for record in records:
+        payload = _record_field(record, "value")
+        event, rejection_reason = _validate_payload(payload)
+        metadata = _source_metadata(record)
+        if rejection_reason is None:
+            rejection_reason = _source_identity_error(metadata)
+        if rejection_reason is None:
+            valid_rows.append({"event": event, **metadata})
+        else:
+            invalid_rows.append(
+                {
+                    "value": payload,
+                    "rejection_reason": rejection_reason,
+                    **metadata,
+                }
+            )
+
+    return EventValidationResult(
+        valid_events=pd.DataFrame(valid_rows, columns=_VALID_COLUMNS),
+        invalid_events=pd.DataFrame(invalid_rows, columns=_INVALID_COLUMNS),
     )
-    rejection_reason = F.col(f"{validation_column}.rejection_reason")
-
-    valid_events = (
-        validated.filter(rejection_reason.isNull())
-        .withColumn("event", F.col(f"{validation_column}.event"))
-        .drop(validation_column)
-    )
-    invalid_events = (
-        validated.filter(rejection_reason.isNotNull())
-        .withColumn("rejection_reason", rejection_reason)
-        .drop(validation_column)
-    )
-
-    return EventValidationResult(valid_events, invalid_events)

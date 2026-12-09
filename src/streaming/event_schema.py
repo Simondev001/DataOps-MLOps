@@ -1,41 +1,43 @@
-"""Spark schema for the IoT air quality events sent to Kafka."""
+"""Python contracts for raw and derived IoT events."""
 
-from pyspark.sql.types import (
-    DoubleType,
-    StringType,
-    StructField,
-    StructType,
+EVENT_FIELDS = (
+    "sensor_id",
+    "timestamp",
+    "location",
+    "measurements",
+    "status",
 )
-
-
-EVENT_SCHEMA = StructType(
-    [
-        StructField("sensor_id", StringType(), nullable=False),
-        StructField("timestamp", StringType(), nullable=False),
-        StructField(
-            "location",
-            StructType(
-                [
-                    StructField("lat", DoubleType(), nullable=False),
-                    StructField("lon", DoubleType(), nullable=False),
-                ]
-            ),
-            nullable=False,
-        ),
-        StructField(
-            "measurements",
-            StructType(
-                [
-                    StructField("pm2_5", DoubleType(), nullable=True),
-                    StructField("pm10", DoubleType(), nullable=True),
-                    StructField("no2", DoubleType(), nullable=True),
-                    StructField("o3", DoubleType(), nullable=True),
-                    StructField("temperature", DoubleType(), nullable=True),
-                    StructField("humidity", DoubleType(), nullable=True),
-                ]
-            ),
-            nullable=False,
-        ),
-        StructField("status", StringType(), nullable=False),
-    ]
+LOCATION_FIELDS = ("lat", "lon")
+MEASUREMENT_FIELDS = (
+    "pm2_5",
+    "pm10",
+    "no2",
+    "o3",
+    "temperature",
+    "humidity",
+)
+SOURCE_METADATA_FIELDS = (
+    "topic",
+    "partition",
+    "offset",
+    "key",
+    "kafka_timestamp",
+)
+PROCESSED_EVENT_FIELDS = (
+    "sensor_id",
+    "timestamp",
+    "latitude",
+    "longitude",
+    *MEASUREMENT_FIELDS,
+    "status",
+)
+ANOMALY_EVENT_FIELDS = (
+    "sensor_id",
+    "timestamp",
+    "measurement",
+    "value",
+    "anomaly_type",
+    "severity",
+    "rule_code",
+    "description",
 )

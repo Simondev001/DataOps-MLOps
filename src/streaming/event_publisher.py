@@ -1,97 +1,96 @@
-"""Publish cleaned sensor events to the processed Kafka topic."""
+"""Publish cleaned DATA-03 events to the processed Kafka topic."""
 
 from __future__ import annotations
 
-from pyspark.sql import DataFrame, functions as F
-from pyspark.sql.streaming import StreamingQuery
+from numbers import Integral
 
-from src.streaming.config import (
-    KAFKA_BOOTSTRAP_SERVERS,
-    TOPIC_ANOMALIES,
-    TOPIC_PROCESSED,
-    TOPIC_RAW,
-)
+import pandas as pd
+
+from src.streaming.config import TOPIC_PROCESSED, TOPIC_RAW, TOPIC_ANOMALIES
+from src.streaming.event_schema import PROCESSED_EVENT_FIELDS
 
 
-PROCESSED_EVENT_FIELDS = (
-    "sensor_id",
-    "timestamp",
-    "latitude",
-    "longitude",
-    "pm2_5",
-    "pm10",
-    "no2",
-    "o3",
-    "temperature",
-    "humidity",
-    "status",
-)
+def _json_value(value):
+    if value is None or pd.isna(value):
+        return None
+    if hasattr(value, "item"):
+        return value.item()
+    return value
 
 
-def _serialize_processed_events(cleaned_events: DataFrame) -> DataFrame:
-    """Select the public event contract and serialize it as Kafka key/value."""
+def _source_headers(row) -> list[tuple[str, bytes]]:
+    source_topic = row.get("topic")
+    partition = row.get("partition")
+    offset = row.get("offset")
+    if not isinstance(source_topic, str) or not source_topic:
+        raise ValueError("processed event is missing its Kafka source topic")
+    if isinstance(partition, bool) or not isinstance(partition, Integral) or partition < 0:
+        raise ValueError("processed event has an invalid Kafka source partition")
+    if isinstance(offset, bool) or not isinstance(offset, Integral) or offset < 0:
+        raise ValueError("processed event has an invalid Kafka source offset")
+    return [
+        ("source_topic", source_topic.encode("utf-8")),
+        ("source_partition", str(int(partition)).encode("ascii")),
+        ("source_offset", str(int(offset)).encode("ascii")),
+    ]
+
+
+def _serialize_processed_events(cleaned_events: pd.DataFrame) -> list[dict]:
+    if not isinstance(cleaned_events, pd.DataFrame):
+        raise TypeError("cleaned_events must be a Pandas DataFrame")
+    if cleaned_events.empty:
+        return []
     missing_fields = set(PROCESSED_EVENT_FIELDS) - set(cleaned_events.columns)
     if missing_fields:
         raise ValueError(
             "cleaned_events is missing fields required for processed_data: "
             f"{sorted(missing_fields)}"
         )
+    missing_identity = {"topic", "partition", "offset"} - set(cleaned_events.columns)
+    if missing_identity:
+        raise ValueError(
+            "cleaned_events is missing Kafka source identity fields: "
+            f"{sorted(missing_identity)}"
+        )
 
-    event_json = F.to_json(
-        F.struct(*(F.col(field) for field in PROCESSED_EVENT_FIELDS)),
-        options={"ignoreNullFields": "false"},
-    )
-    return cleaned_events.select(
-        F.col("sensor_id").cast("string").alias("key"),
-        event_json.alias("value"),
-    )
+    messages = []
+    for row in cleaned_events.to_dict(orient="records"):
+        payload = {
+            field: _json_value(row[field]) for field in PROCESSED_EVENT_FIELDS
+        }
+        sensor_id = payload["sensor_id"]
+        if not isinstance(sensor_id, str) or not sensor_id:
+            raise ValueError("processed event requires a non-empty sensor_id")
+        messages.append(
+            {
+                "key": sensor_id,
+                "value": payload,
+                "headers": _source_headers(row),
+            }
+        )
+    return messages
 
 
-def write_processed_batch(cleaned_events: DataFrame) -> None:
-    """Write one cleaned microbatch with the streaming publisher's contract."""
-    if not isinstance(cleaned_events, DataFrame):
-        raise TypeError("cleaned_events must be a PySpark DataFrame")
-    if cleaned_events.isStreaming:
-        raise ValueError("cleaned_events must be a batch DataFrame")
+def write_processed_batch(cleaned_events: pd.DataFrame, producer) -> int:
+    """Send one cleaned batch and wait for every Kafka delivery result."""
     if TOPIC_PROCESSED in {TOPIC_RAW, TOPIC_ANOMALIES}:
         raise ValueError(
             "TOPIC_PROCESSED must be distinct from TOPIC_RAW and TOPIC_ANOMALIES"
         )
+    messages = _serialize_processed_events(cleaned_events)
+    if not messages:
+        return 0
 
-    (
-        _serialize_processed_events(cleaned_events).write.format("kafka")
-        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
-        .option("topic", TOPIC_PROCESSED)
-        .save()
-    )
-
-
-def publish_processed_stream(
-    cleaned_events: DataFrame,
-    checkpoint_location: str,
-) -> StreamingQuery:
-    """Start a Spark Structured Streaming Kafka sink for cleaned events.
-
-    Only the eleven flattened business fields are serialized. Kafka source
-    metadata is excluded, null measurements are emitted as JSON null, and
-    ``sensor_id`` is used as the Kafka key.
-    """
-    if not isinstance(cleaned_events, DataFrame):
-        raise TypeError("cleaned_events must be a PySpark DataFrame")
-    if not cleaned_events.isStreaming:
-        raise ValueError("cleaned_events must be a streaming DataFrame")
-    if not isinstance(checkpoint_location, str) or not checkpoint_location.strip():
-        raise ValueError("checkpoint_location must be a non-empty string")
-    if TOPIC_PROCESSED in {TOPIC_RAW, TOPIC_ANOMALIES}:
-        raise ValueError(
-            "TOPIC_PROCESSED must be distinct from TOPIC_RAW and TOPIC_ANOMALIES"
+    futures = [
+        producer.send(
+            TOPIC_PROCESSED,
+            key=message["key"],
+            value=message["value"],
+            headers=message["headers"],
         )
-
-    kafka_messages = _serialize_processed_events(cleaned_events)
-    return (
-        kafka_messages.writeStream.format("kafka")
-        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
-        .option("topic", TOPIC_PROCESSED)
-        .option("checkpointLocation", checkpoint_location)
-        .start()
-    )
+        for message in messages
+    ]
+    for future in futures:
+        future.get(timeout=10)
+    producer.flush()
+    return len(futures)

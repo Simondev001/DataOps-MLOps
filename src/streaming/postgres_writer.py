@@ -1,37 +1,22 @@
-"""Idempotent PostgreSQL writers for real-time and batch Spark DataFrames."""
+"""Transactional, idempotent PostgreSQL persistence for Pandas batches."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import partial
-from itertools import chain
-from typing import Iterator, Mapping
+from numbers import Integral
 
-from pyspark.sql import DataFrame
-from pyspark.sql.streaming import StreamingQuery
+import pandas as pd
 
 from src.streaming.config import (
     POSTGRES_DB,
     POSTGRES_HOST,
-    POSTGRES_MAX_CONNECTIONS,
     POSTGRES_PASSWORD,
     POSTGRES_CONNECT_PORT,
     POSTGRES_USER,
 )
-from src.streaming.event_anomaly import (
-    MeasurementThreshold,
-    detect_event_anomalies,
-)
+from src.streaming.event_schema import MEASUREMENT_FIELDS
 
 
-MEASUREMENT_FIELDS = (
-    "pm2_5",
-    "pm10",
-    "no2",
-    "o3",
-    "temperature",
-    "humidity",
-)
 MEASUREMENT_COLUMNS = (
     "sensor_id",
     "timestamp",
@@ -60,7 +45,7 @@ ANOMALY_COLUMNS = (
 
 @dataclass(frozen=True)
 class PostgresSettings:
-    """Connection parameters copied into each Spark partition task."""
+    """PostgreSQL connection parameters."""
 
     host: str = POSTGRES_HOST
     port: int = POSTGRES_CONNECT_PORT
@@ -70,7 +55,7 @@ class PostgresSettings:
 
 
 def _connect(settings: PostgresSettings):
-    """Open a Psycopg connection lazily so unit tests need no DB driver."""
+    """Open a Psycopg connection lazily so unit tests can mock the database."""
     import psycopg
 
     return psycopg.connect(
@@ -83,18 +68,13 @@ def _connect(settings: PostgresSettings):
     )
 
 
-def _require_batch_dataframe(dataframe: DataFrame, name: str) -> None:
-    if not isinstance(dataframe, DataFrame):
-        raise TypeError(f"{name} must be a PySpark DataFrame")
-    if dataframe.isStreaming:
-        raise ValueError(f"{name} must be a foreachBatch or batch DataFrame")
-
-
 def _require_columns(
-    dataframe: DataFrame,
+    dataframe: pd.DataFrame,
     required: tuple[str, ...],
     name: str,
 ) -> None:
+    if not isinstance(dataframe, pd.DataFrame):
+        raise TypeError(f"{name} must be a Pandas DataFrame")
     missing = set(required) - set(dataframe.columns)
     if missing:
         raise ValueError(f"{name} is missing required columns: {sorted(missing)}")
@@ -109,11 +89,23 @@ def _source_identity(row, *, anomaly: bool = False) -> tuple[str, int, int]:
     topic, partition, offset = (row[name] for name in names)
     if not isinstance(topic, str) or not topic:
         raise ValueError("Kafka source topic must be a non-empty string")
-    if isinstance(partition, bool) or not isinstance(partition, int) or partition < 0:
+    if (
+        isinstance(partition, bool)
+        or not isinstance(partition, Integral)
+        or partition < 0
+    ):
         raise ValueError("Kafka source partition must be a non-negative integer")
-    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+    if isinstance(offset, bool) or not isinstance(offset, Integral) or offset < 0:
         raise ValueError("Kafka source offset must be a non-negative integer")
-    return topic, partition, offset
+    return topic, int(partition), int(offset)
+
+
+def _database_value(value):
+    if value is None or pd.isna(value):
+        return None
+    if hasattr(value, "item"):
+        return value.item()
+    return value
 
 
 def _upsert_sensor(cursor, row) -> None:
@@ -131,16 +123,20 @@ def _upsert_sensor(cursor, row) -> None:
            OR EXCLUDED.last_observed_at >= sensors.last_observed_at
         """,
         (
-            row["sensor_id"],
-            row["latitude"],
-            row["longitude"],
-            row["status"],
-            row["timestamp"],
+            _database_value(row["sensor_id"]),
+            _database_value(row["latitude"]),
+            _database_value(row["longitude"]),
+            _database_value(row["status"]),
+            _database_value(row["timestamp"]),
         ),
     )
 
 
-def _upsert_measurement(cursor, row, source_identity: tuple[str, int, int]) -> int:
+def _upsert_measurement(
+    cursor,
+    row,
+    source_identity: tuple[str, int, int],
+) -> int:
     cursor.execute(
         """
         INSERT INTO air_quality_measurements (
@@ -159,10 +155,10 @@ def _upsert_measurement(cursor, row, source_identity: tuple[str, int, int]) -> i
         RETURNING measurement_id
         """,
         (
-            row["sensor_id"],
-            row["timestamp"],
+            _database_value(row["sensor_id"]),
+            _database_value(row["timestamp"]),
             *source_identity,
-            *(row[field] for field in MEASUREMENT_FIELDS),
+            *(_database_value(row[field]) for field in MEASUREMENT_FIELDS),
         ),
     )
     result = cursor.fetchone()
@@ -171,148 +167,71 @@ def _upsert_measurement(cursor, row, source_identity: tuple[str, int, int]) -> i
     return int(result[0])
 
 
-def _write_measurement_partition(
-    rows: Iterator,
-    *,
-    settings: PostgresSettings,
-) -> None:
-    iterator = iter(rows)
-    first_row = next(iterator, None)
-    if first_row is None:
-        return
+def _upsert_anomaly(cursor, row) -> None:
+    identity = _source_identity(row, anomaly=True)
+    cursor.execute(
+        """
+        SELECT measurement_id, sensor_id
+        FROM air_quality_measurements
+        WHERE source_topic = %s
+          AND source_partition = %s
+          AND source_offset = %s
+        """,
+        identity,
+    )
+    measurement = cursor.fetchone()
+    if measurement is None:
+        raise RuntimeError(
+            "No measurement found for anomaly Kafka identity "
+            f"{identity!r}"
+        )
+    measurement_sensor_id = measurement[1]
+    anomaly_sensor_id = _database_value(row["sensor_id"])
+    if anomaly_sensor_id != measurement_sensor_id:
+        raise ValueError(
+            "Anomaly sensor_id does not match the sensor for its "
+            f"Kafka measurement {identity!r}: "
+            f"{anomaly_sensor_id!r} != {measurement_sensor_id!r}"
+        )
 
-    with _connect(settings) as connection:
-        with connection.cursor() as cursor:
-            for row in chain((first_row,), iterator):
-                identity = _source_identity(row)
-                _upsert_sensor(cursor, row)
-                _upsert_measurement(cursor, row, identity)
-
-
-def _write_anomaly_partition(
-    rows: Iterator,
-    *,
-    settings: PostgresSettings,
-) -> None:
-    iterator = iter(rows)
-    first_row = next(iterator, None)
-    if first_row is None:
-        return
-
-    with _connect(settings) as connection:
-        with connection.cursor() as cursor:
-            for row in chain((first_row,), iterator):
-                identity = _source_identity(row, anomaly=True)
-                cursor.execute(
-                    """
-                    SELECT measurement_id, sensor_id
-                    FROM air_quality_measurements
-                    WHERE source_topic = %s
-                      AND source_partition = %s
-                      AND source_offset = %s
-                    """,
-                    identity,
-                )
-                measurement = cursor.fetchone()
-                if measurement is None:
-                    raise RuntimeError(
-                        "No measurement found for anomaly Kafka identity "
-                        f"{identity!r}"
-                    )
-                measurement_sensor_id = measurement[1]
-                anomaly_sensor_id = row["sensor_id"]
-                if anomaly_sensor_id != measurement_sensor_id:
-                    raise ValueError(
-                        "Anomaly sensor_id does not match the sensor for its "
-                        f"Kafka measurement {identity!r}: "
-                        f"{anomaly_sensor_id!r} != {measurement_sensor_id!r}"
-                    )
-
-                cursor.execute(
-                    """
-                    INSERT INTO anomalies (
-                        sensor_id, measurement_id, rule_code, description, severity
-                    ) VALUES (%s, %s, %s, %s, %s)
-                    ON CONFLICT (measurement_id, rule_code) DO UPDATE SET
-                        sensor_id = EXCLUDED.sensor_id,
-                        description = EXCLUDED.description,
-                        severity = EXCLUDED.severity
-                    """,
-                    (
-                        row["sensor_id"],
-                        int(measurement[0]),
-                        row["rule_code"],
-                        row["description"],
-                        row["severity"],
-                    ),
-                )
+    cursor.execute(
+        """
+        INSERT INTO anomalies (
+            sensor_id, measurement_id, rule_code, description, severity
+        ) VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (measurement_id, rule_code) DO UPDATE SET
+            sensor_id = EXCLUDED.sensor_id,
+            description = EXCLUDED.description,
+            severity = EXCLUDED.severity
+        """,
+        (
+            anomaly_sensor_id,
+            int(measurement[0]),
+            _database_value(row["rule_code"]),
+            _database_value(row["description"]),
+            _database_value(row["severity"]),
+        ),
+    )
 
 
 def write_postgres_batch(
-    cleaned_events: DataFrame,
-    anomalies: DataFrame,
+    cleaned_events: pd.DataFrame,
+    anomalies: pd.DataFrame,
     *,
     settings: PostgresSettings | None = None,
-    max_connections: int = POSTGRES_MAX_CONNECTIONS,
 ) -> None:
-    """Idempotently write one Spark batch to sensors, measurements, anomalies.
-
-    Data is streamed partition by partition to Psycopg; no full DataFrame is
-    collected on the driver. Each partition is transactional. If an anomaly
-    write fails after measurements committed, retrying the batch is safe due
-    to the Kafka identity and anomaly uniqueness constraints.
-    """
-    _require_batch_dataframe(cleaned_events, "cleaned_events")
-    _require_batch_dataframe(anomalies, "anomalies")
+    """Write all measurements and anomalies in one transaction per batch."""
     _require_columns(cleaned_events, MEASUREMENT_COLUMNS, "cleaned_events")
     _require_columns(anomalies, ANOMALY_COLUMNS, "anomalies")
-    if isinstance(max_connections, bool) or not isinstance(max_connections, int):
-        raise TypeError("max_connections must be a positive integer")
-    if max_connections < 1:
-        raise ValueError("max_connections must be a positive integer")
+    if cleaned_events.empty and anomalies.empty:
+        return
 
     connection_settings = settings or PostgresSettings()
-    cleaned_events.coalesce(max_connections).foreachPartition(
-        partial(_write_measurement_partition, settings=connection_settings)
-    )
-    anomalies.coalesce(max_connections).foreachPartition(
-        partial(_write_anomaly_partition, settings=connection_settings)
-    )
-
-
-def start_postgres_stream(
-    cleaned_events: DataFrame,
-    rules: Mapping[str, MeasurementThreshold],
-    checkpoint_location: str,
-    *,
-    settings: PostgresSettings | None = None,
-    max_connections: int = POSTGRES_MAX_CONNECTIONS,
-) -> StreamingQuery:
-    """Start the PostgreSQL sink; calculate anomalies inside each microbatch."""
-    if not isinstance(cleaned_events, DataFrame):
-        raise TypeError("cleaned_events must be a PySpark DataFrame")
-    if not cleaned_events.isStreaming:
-        raise ValueError("cleaned_events must be a streaming DataFrame")
-    if not isinstance(checkpoint_location, str) or not checkpoint_location.strip():
-        raise ValueError("checkpoint_location must be a non-empty string")
-    if isinstance(max_connections, bool) or not isinstance(max_connections, int):
-        raise TypeError("max_connections must be a positive integer")
-    if max_connections < 1:
-        raise ValueError("max_connections must be a positive integer")
-
-    connection_settings = settings or PostgresSettings()
-
-    def write_microbatch(batch_df: DataFrame, _batch_id: int) -> None:
-        batch_anomalies = detect_event_anomalies(batch_df, rules)
-        write_postgres_batch(
-            batch_df,
-            batch_anomalies,
-            settings=connection_settings,
-            max_connections=max_connections,
-        )
-
-    return (
-        cleaned_events.writeStream.option("checkpointLocation", checkpoint_location)
-        .foreachBatch(write_microbatch)
-        .start()
-    )
+    with _connect(connection_settings) as connection:
+        with connection.cursor() as cursor:
+            for row in cleaned_events.to_dict(orient="records"):
+                identity = _source_identity(row)
+                _upsert_sensor(cursor, row)
+                _upsert_measurement(cursor, row, identity)
+            for row in anomalies.to_dict(orient="records"):
+                _upsert_anomaly(cursor, row)
