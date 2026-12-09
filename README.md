@@ -85,8 +85,8 @@ docker compose --env-file .env -f infra/docker-compose.yml down --volumes
 
 ## État d'avancement
 
-- Phase 1 : générateur IoT, contrat JSON, tests de validation et intégration Kafka (broker KRaft 4.1.1, topics `raw_data`/`processed_data`/`anomalies`, producteur Python) réalisés.
-- À poursuivre en phase 1 : consommateur de traitement/validation du flux, détection d'anomalies et stockage des mesures dans PostgreSQL.
+- DATA-03 à DATA-05 : génération IoT, validation et nettoyage Pandas, détection d'anomalies, métriques, persistance PostgreSQL et publication Kafka réalisés.
+- Les événements rejetés sont publiés dans `invalid_events`; le worker ne commit les offsets qu'après confirmation des sorties.
 - Phases suivantes : orchestration Airflow, cycle de vie MLflow, API de prédiction, catalogue et tableaux de bord.
 
 ## Développement
@@ -182,12 +182,13 @@ Le broker écoute sur `localhost:9092`.
 
 ### Créer les topics
 
-Trois topics sont requis : `raw_data`, `processed_data` et `anomalies`.
+Quatre topics sont requis : `raw_data`, `processed_data`, `anomalies` et `invalid_events`.
 
 ```powershell
 docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic raw_data --partitions 3 --replication-factor 1
 docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic processed_data --partitions 3 --replication-factor 1
 docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic anomalies --partitions 3 --replication-factor 1
+docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic invalid_events --partitions 3 --replication-factor 1
 ```
 
 Vérifier la liste des topics :
@@ -202,12 +203,23 @@ docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka
 py -m src.streaming.kafka_producer --sensors 5 --events-per-sensor 10
 ```
 
-L'option `--create-topics` crée automatiquement les trois topics s'ils
+L'option `--create-topics` crée automatiquement les quatre topics s'ils
 n'existent pas encore :
 
 ```powershell
 py -m src.streaming.kafka_producer --create-topics --sensors 5 --events-per-sensor 10
 ```
+
+### Lancer le worker DATA-05
+
+Dans un terminal séparé, démarrer le worker avant de publier de nouveaux événements :
+
+```powershell
+py -m src.streaming.pipeline
+```
+
+Le worker valide et nettoie les lots, écrit les mesures dans PostgreSQL, puis
+publie les événements traités, les anomalies et les rejets dans leurs topics dédiés.
 
 ### Lire les messages (test)
 

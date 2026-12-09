@@ -11,8 +11,75 @@ import json
 import sys
 
 from kafka import KafkaConsumer
+from kafka.structs import OffsetAndMetadata, TopicPartition
 
-from src.streaming.config import KAFKA_BOOTSTRAP_SERVERS, TOPIC_RAW
+from src.streaming.config import (
+    KAFKA_BATCH_POLL_TIMEOUT_MS,
+    KAFKA_BATCH_SIZE,
+    KAFKA_BOOTSTRAP_SERVERS,
+    KAFKA_CONSUMER_GROUP_ID,
+    KAFKA_STARTING_OFFSETS,
+    TOPIC_RAW,
+)
+
+
+def create_worker_consumer(
+    *,
+    bootstrap_servers: str = KAFKA_BOOTSTRAP_SERVERS,
+    topic: str = TOPIC_RAW,
+    group_id: str = KAFKA_CONSUMER_GROUP_ID,
+    batch_size: int = KAFKA_BATCH_SIZE,
+) -> KafkaConsumer:
+    """Create the DATA-05 consumer with manual offset commits."""
+    if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    if not topic:
+        raise ValueError("topic must not be empty")
+    if not group_id:
+        raise ValueError("group_id must not be empty")
+    return KafkaConsumer(
+        topic,
+        bootstrap_servers=bootstrap_servers,
+        group_id=group_id,
+        auto_offset_reset=KAFKA_STARTING_OFFSETS,
+        enable_auto_commit=False,
+        max_poll_records=batch_size,
+    )
+
+
+def poll_batch(
+    consumer: KafkaConsumer,
+    *,
+    batch_size: int = KAFKA_BATCH_SIZE,
+    timeout_ms: int = KAFKA_BATCH_POLL_TIMEOUT_MS,
+) -> list:
+    """Poll at most one configured batch and flatten partition groups."""
+    if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms < 0:
+        raise ValueError("timeout_ms must be a non-negative integer")
+    records_by_partition = consumer.poll(
+        timeout_ms=timeout_ms,
+        max_records=batch_size,
+    )
+    return [
+        record
+        for partition_records in records_by_partition.values()
+        for record in partition_records
+    ]
+
+
+def commit_batch(consumer: KafkaConsumer, records: list) -> None:
+    """Commit only offsets following the highest record processed per partition."""
+    next_offsets: dict[TopicPartition, OffsetAndMetadata] = {}
+    for record in records:
+        partition = TopicPartition(record.topic, record.partition)
+        next_offset = record.offset + 1
+        committed = next_offsets.get(partition)
+        if committed is None or next_offset > committed.offset:
+            next_offsets[partition] = OffsetAndMetadata(next_offset, "", -1)
+    if next_offsets:
+        consumer.commit(offsets=next_offsets)
 
 
 def main(argv: list[str] | None = None) -> int:
