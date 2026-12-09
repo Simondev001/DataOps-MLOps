@@ -52,5 +52,31 @@ POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "air_quality_dev")
 TOPIC_RAW = os.getenv("KAFKA_TOPIC_RAW", "raw_data")
 TOPIC_PROCESSED = os.getenv("KAFKA_TOPIC_PROCESSED", "processed_data")
 TOPIC_ANOMALIES = os.getenv("KAFKA_TOPIC_ANOMALIES", "anomalies")
+TOPIC_INVALID = os.getenv("KAFKA_TOPIC_INVALID", "invalid_events")
 
-TOPICS = (TOPIC_RAW, TOPIC_PROCESSED, TOPIC_ANOMALIES)
+TOPICS = (TOPIC_RAW, TOPIC_PROCESSED, TOPIC_ANOMALIES, TOPIC_INVALID)
+
+
+def validate_topic_configuration() -> None:
+    """Fail early when Kafka topics are empty or collide with one another."""
+    topics = {
+        "KAFKA_TOPIC_RAW": TOPIC_RAW,
+        "KAFKA_TOPIC_PROCESSED": TOPIC_PROCESSED,
+        "KAFKA_TOPIC_ANOMALIES": TOPIC_ANOMALIES,
+        "KAFKA_TOPIC_INVALID": TOPIC_INVALID,
+    }
+    invalid_names = [name for name, topic in topics.items() if not topic.strip()]
+    if invalid_names:
+        raise ValueError(
+            f"Kafka topic names must not be empty: {', '.join(invalid_names)}"
+        )
+
+    collisions = sorted(
+        topic
+        for topic in set(topics.values())
+        if list(topics.values()).count(topic) > 1
+    )
+    if collisions:
+        raise ValueError(
+            f"Kafka topic names must be distinct; duplicate: {', '.join(collisions)}"
+        )

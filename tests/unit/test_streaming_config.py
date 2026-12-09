@@ -26,6 +26,7 @@ def test_streaming_configuration_reads_worker_and_database_settings(monkeypatch)
         "KAFKA_TOPIC_RAW": "incoming_events",
         "KAFKA_TOPIC_PROCESSED": "clean_events",
         "KAFKA_TOPIC_ANOMALIES": "detected_anomalies",
+        "KAFKA_TOPIC_INVALID": "rejected_events",
         "KAFKA_CONSUMER_GROUP_ID": "air-quality-worker-test",
         "KAFKA_BATCH_SIZE": "125",
         "KAFKA_BATCH_POLL_TIMEOUT_MS": "250",
@@ -41,6 +42,8 @@ def test_streaming_configuration_reads_worker_and_database_settings(monkeypatch)
         assert loaded_config.TOPIC_RAW == "incoming_events"
         assert loaded_config.TOPIC_PROCESSED == "clean_events"
         assert loaded_config.TOPIC_ANOMALIES == "detected_anomalies"
+        assert loaded_config.TOPIC_INVALID == "rejected_events"
+        assert "rejected_events" in loaded_config.TOPICS
         assert loaded_config.KAFKA_CONSUMER_GROUP_ID == "air-quality-worker-test"
         assert loaded_config.KAFKA_BATCH_SIZE == 125
         assert loaded_config.KAFKA_BATCH_POLL_TIMEOUT_MS == 250
@@ -100,3 +103,10 @@ def test_streaming_configuration_rejects_invalid_starting_offsets(monkeypatch):
     ):
         with _load_config_with_env(monkeypatch, values):
             pass
+
+
+def test_streaming_configuration_rejects_duplicate_topics(monkeypatch):
+    monkeypatch.setattr(config, "TOPIC_INVALID", config.TOPIC_RAW)
+
+    with pytest.raises(ValueError, match="topic names must be distinct"):
+        config.validate_topic_configuration()

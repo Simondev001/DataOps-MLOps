@@ -41,6 +41,8 @@ def test_process_batch_runs_all_stages_before_returning_metrics():
         pipeline, "write_processed_batch", side_effect=lambda *args: order.append("processed")
     ), patch.object(
         pipeline, "write_anomaly_batch", side_effect=lambda *args: order.append("anomalies")
+    ), patch.object(
+        pipeline, "write_invalid_batch", side_effect=lambda *args: order.append("invalid")
     ):
         callback_results = []
         result = pipeline.process_batch(
@@ -60,6 +62,7 @@ def test_process_batch_runs_all_stages_before_returning_metrics():
         "postgres",
         "processed",
         "anomalies",
+        "invalid",
     ]
     assert callback_results == [(metrics, 9)]
 
@@ -89,6 +92,25 @@ def test_process_batch_propagates_output_failure_for_replay(caplog):
     processed.assert_called_once()
     anomalies.assert_not_called()
     assert "stage=processed_data" in caplog.text
+
+
+def test_process_batch_publishes_invalid_events_before_reporting_metrics():
+    cleaning = EventCleaningResult(object(), object())
+    metrics = _metrics()
+    producer = object()
+    with patch.object(pipeline, "validate_event_stream", return_value=object()), patch.object(
+        pipeline, "clean_event_stream", return_value=cleaning
+    ), patch.object(pipeline, "detect_event_anomalies", return_value=object()), patch.object(
+        pipeline, "calculate_event_metrics", return_value=metrics
+    ), patch.object(pipeline, "write_postgres_batch"), patch.object(
+        pipeline, "write_processed_batch"
+    ), patch.object(pipeline, "write_anomaly_batch"), patch.object(
+        pipeline, "write_invalid_batch", return_value=1
+    ) as write_invalid:
+        result = pipeline.process_batch([object()], producer=producer)
+
+    assert result is metrics
+    write_invalid.assert_called_once_with(cleaning.invalid_events, producer)
 
 
 def test_run_worker_commits_offsets_only_after_all_batch_sinks_succeed():

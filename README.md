@@ -36,7 +36,7 @@ Le fonctionnement de la plateforme repose sur les étapes suivantes :
 2. **Streaming :** transmission des événements vers Kafka (`raw_data`).
 3. **Processing (DATA-05) :** consommation des événements par lots, validation et nettoyage avec Python et Pandas.
 4. **Détection :** calcul des métriques et identification des anomalies.
-5. **Stockage et publication :** enregistrement dans PostgreSQL et publication dans les topics `processed_data` et `anomalies`.
+5. **Stockage et publication :** enregistrement dans PostgreSQL et publication dans les topics `processed_data`, `anomalies` et `invalid_events` (avec le motif de rejet et les données source).
 
 Le traitement DATA-05 utilise un worker Python sans dépendance à Spark ou PySpark.
 

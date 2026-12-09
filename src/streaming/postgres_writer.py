@@ -68,6 +68,100 @@ def _connect(settings: PostgresSettings):
     )
 
 
+def ensure_database_schema(settings: PostgresSettings | None = None) -> None:
+    """Add worker-required sensor columns to databases created by older versions."""
+    connection_settings = settings or PostgresSettings()
+    with _connect(connection_settings) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                ALTER TABLE sensors
+                    ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION
+                        CHECK (latitude BETWEEN -90 AND 90),
+                    ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION
+                        CHECK (longitude BETWEEN -180 AND 180),
+                    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active', 'inactive')),
+                    ADD COLUMN IF NOT EXISTS last_observed_at TIMESTAMPTZ
+                """
+            )
+            cursor.execute(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'sensors'
+                          AND column_name = 'location'
+                          AND is_nullable = 'NO'
+                    ) THEN
+                        EXECUTE 'ALTER TABLE sensors ALTER COLUMN location DROP NOT NULL';
+                    END IF;
+                END
+                $$
+                """
+            )
+            cursor.execute(
+                """
+                ALTER TABLE air_quality_measurements
+                    ADD COLUMN IF NOT EXISTS source_topic TEXT,
+                    ADD COLUMN IF NOT EXISTS source_partition INTEGER,
+                    ADD COLUMN IF NOT EXISTS source_offset BIGINT,
+                    ADD COLUMN IF NOT EXISTS pm2_5 DOUBLE PRECISION
+                        CHECK (pm2_5 >= 0),
+                    ADD COLUMN IF NOT EXISTS pm10 DOUBLE PRECISION
+                        CHECK (pm10 >= 0),
+                    ADD COLUMN IF NOT EXISTS no2 DOUBLE PRECISION
+                        CHECK (no2 >= 0),
+                    ADD COLUMN IF NOT EXISTS o3 DOUBLE PRECISION
+                        CHECK (o3 >= 0),
+                    ADD COLUMN IF NOT EXISTS temperature DOUBLE PRECISION,
+                    ADD COLUMN IF NOT EXISTS humidity DOUBLE PRECISION
+                        CHECK (humidity BETWEEN 0 AND 100),
+                    ADD COLUMN IF NOT EXISTS ingested_at TIMESTAMPTZ NOT NULL
+                        DEFAULT NOW()
+                """
+            )
+            cursor.execute(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'air_quality_measurements'
+                          AND column_name = 'location'
+                          AND is_nullable = 'NO'
+                    ) THEN
+                        EXECUTE 'ALTER TABLE air_quality_measurements ALTER COLUMN location DROP NOT NULL';
+                    END IF;
+                END
+                $$
+                """
+            )
+            cursor.execute(
+                """
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1
+                        FROM pg_constraint
+                        WHERE conname = 'uq_measurements_source_identity'
+                          AND conrelid = 'air_quality_measurements'::regclass
+                    ) THEN
+                        ALTER TABLE air_quality_measurements
+                            ADD CONSTRAINT uq_measurements_source_identity
+                            UNIQUE (source_topic, source_partition, source_offset);
+                    END IF;
+                END
+                $$
+                """
+            )
+
+
 def _require_columns(
     dataframe: pd.DataFrame,
     required: tuple[str, ...],

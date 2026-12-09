@@ -8,6 +8,7 @@ from src.streaming.postgres_writer import (
     ANOMALY_COLUMNS,
     MEASUREMENT_COLUMNS,
     PostgresSettings,
+    ensure_database_schema,
     _source_identity,
     write_postgres_batch,
 )
@@ -65,7 +66,7 @@ class _Cursor:
     def __exit__(self, exc_type, exc, traceback):
         return False
 
-    def execute(self, query, params):
+    def execute(self, query, params=None):
         self.calls.append((query, params))
         self.last_query = query
         if self.fail:
@@ -106,6 +107,34 @@ def test_postgres_settings_repr_does_not_expose_password():
     settings = PostgresSettings(password="unit-test-secret")
 
     assert "unit-test-secret" not in repr(settings)
+
+
+def test_ensure_database_schema_adds_missing_sensor_columns_idempotently():
+    connection = _Connection()
+
+    with patch.object(postgres_writer, "_connect", return_value=connection) as connect:
+        ensure_database_schema(PostgresSettings(host="db-test"))
+
+    connect.assert_called_once_with(PostgresSettings(host="db-test"))
+    query = connection.cursor_instance.calls[0][0]
+    assert "ADD COLUMN IF NOT EXISTS latitude" in query
+    assert "ADD COLUMN IF NOT EXISTS longitude" in query
+    assert "ADD COLUMN IF NOT EXISTS last_observed_at" in query
+    legacy_column_migration = connection.cursor_instance.calls[1][0]
+    assert "column_name = 'location'" in legacy_column_migration
+    assert "ALTER COLUMN location DROP NOT NULL" in legacy_column_migration
+    measurement_migration = connection.cursor_instance.calls[2][0]
+    assert "ADD COLUMN IF NOT EXISTS source_topic" in measurement_migration
+    assert "ADD COLUMN IF NOT EXISTS source_offset" in measurement_migration
+    assert "ADD COLUMN IF NOT EXISTS pm2_5" in measurement_migration
+    assert "ADD COLUMN IF NOT EXISTS humidity" in measurement_migration
+    measurement_location_migration = connection.cursor_instance.calls[3][0]
+    assert "table_name = 'air_quality_measurements'" in measurement_location_migration
+    assert "ALTER TABLE air_quality_measurements ALTER COLUMN location DROP NOT NULL" in (
+        measurement_location_migration
+    )
+    assert "uq_measurements_source_identity" in connection.cursor_instance.calls[4][0]
+    assert connection.exit_error is None
 
 
 def test_write_batch_upserts_measurement_and_links_anomaly_in_one_transaction():

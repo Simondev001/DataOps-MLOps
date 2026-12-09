@@ -15,6 +15,7 @@ from src.streaming.config import (
     KAFKA_BATCH_POLL_TIMEOUT_MS,
     KAFKA_BATCH_SIZE,
     KAFKA_BOOTSTRAP_SERVERS,
+    validate_topic_configuration,
 )
 from src.streaming.event_anomaly import (
     MeasurementThreshold,
@@ -23,6 +24,7 @@ from src.streaming.event_anomaly import (
 from src.streaming.event_cleaning import clean_event_stream
 from src.streaming.event_metrics import EventMetrics, calculate_event_metrics
 from src.streaming.event_publisher import write_processed_batch
+from src.streaming.invalid_event_publisher import write_invalid_batch
 from src.streaming.event_validation import validate_event_stream
 from src.streaming.kafka_consumer import (
     commit_batch,
@@ -30,7 +32,11 @@ from src.streaming.kafka_consumer import (
     poll_batch,
 )
 from src.streaming.kafka_producer import make_producer
-from src.streaming.postgres_writer import PostgresSettings, write_postgres_batch
+from src.streaming.postgres_writer import (
+    PostgresSettings,
+    ensure_database_schema,
+    write_postgres_batch,
+)
 
 
 LOGGER = logging.getLogger(__name__)
@@ -89,6 +95,10 @@ def process_batch(
         "anomalies_topic",
         lambda: write_anomaly_batch(anomalies, producer),
     )
+    _run_stage(
+        "invalid_events_topic",
+        lambda: write_invalid_batch(cleaning.invalid_events, producer),
+    )
 
     if metrics_callback is not None:
         try:
@@ -131,6 +141,8 @@ def run_worker(
         or max_batches < 0
     ):
         raise ValueError("max_batches must be a non-negative integer or None")
+
+    validate_topic_configuration()
 
     batches_processed = 0
     while max_batches is None or batches_processed < max_batches:
@@ -178,6 +190,8 @@ def _rules_from_environment() -> dict[str, MeasurementThreshold]:
 def main() -> int:
     """Run the worker until interrupted; failures exit without offset commit."""
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    validate_topic_configuration()
+    ensure_database_schema()
     with ExitStack() as clients:
         consumer = create_worker_consumer()
         clients.callback(consumer.close)
