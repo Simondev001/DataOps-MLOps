@@ -32,5 +32,7 @@ with DAG(
             "KAFKA_BOOTSTRAP_SERVERS": (
                 "{{ conn.air_quality_kafka.extra_dejson['bootstrap.servers'] }}"
             ),
+            "KAFKA_CONSUMER_GROUP_ID": "air-quality-data06-airflow",
+            "DATAOPS_KAFKA_STARTING_OFFSETS": "earliest",
         },
     )

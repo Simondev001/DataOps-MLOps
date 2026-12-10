@@ -185,8 +185,8 @@ services:
       # See https://airflow.apache.org/docs/docker-stack/entrypoint.html#signal-propagation
       DUMB_INIT_SETSID: "0"
       PYTHONPATH: /opt/airflow
-      POSTGRES_HOST: host.docker.internal
-      KAFKA_BOOTSTRAP_SERVERS: host.docker.internal:9092
+      POSTGRES_HOST: postgres
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9094
     volumes:
       - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
       - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
@@ -194,6 +194,9 @@ services:
       - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
       - ../src:/opt/airflow/src:ro
       - ../.env:/opt/airflow/.env:ro
+    networks:
+      - default
+      - infra-services
     restart: always
     depends_on:
       <<: *airflow-common-depends-on
@@ -348,4 +351,9 @@ services:
 
 volumes:
   postgres-db-volume:
+
+networks:
+  infra-services:
+    external: true
+    name: infra_default
 
