@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
@@ -129,11 +130,13 @@ def run_worker(
     postgres_settings: PostgresSettings | None = None,
     metrics_callback: MetricsCallback | None = None,
     max_batches: int | None = None,
+    max_empty_polls: int | None = None,
 ) -> int:
     """Process and commit batches until stopped or the optional limit is met.
 
     Offsets are committed only after PostgreSQL and both Kafka publishers
     succeed. A failure propagates without committing the consumed batch.
+    max_empty_polls optionally bounds consecutive empty Kafka polls.
     """
     if max_batches is not None and (
         isinstance(max_batches, bool)
@@ -142,9 +145,17 @@ def run_worker(
     ):
         raise ValueError("max_batches must be a non-negative integer or None")
 
+    if max_empty_polls is not None and (
+        isinstance(max_empty_polls, bool)
+        or not isinstance(max_empty_polls, int)
+        or max_empty_polls < 0
+    ):
+        raise ValueError("max_empty_polls must be a non-negative integer or None")
+
     validate_topic_configuration()
 
     batches_processed = 0
+    empty_polls = 0
     while max_batches is None or batches_processed < max_batches:
         records = poll_batch(
             consumer,
@@ -152,7 +163,13 @@ def run_worker(
             timeout_ms=poll_timeout_ms,
         )
         if not records:
+            empty_polls += 1
+            if max_empty_polls is not None and empty_polls >= max_empty_polls:
+                LOGGER.info("DATA-05 worker stopped after idle poll limit=%s", max_empty_polls)
+                break
             continue
+
+        empty_polls = 0
 
         process_batch(
             records,
@@ -187,8 +204,33 @@ def _rules_from_environment() -> dict[str, MeasurementThreshold]:
     return rules
 
 
-def main() -> int:
-    """Run the worker until interrupted; failures exit without offset commit."""
+def _non_negative_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer >= 0") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be an integer >= 0")
+    return parsed
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run DATA-05 continuously or with optional batch and idle limits."""
+    parser = argparse.ArgumentParser(description="Run the DATA-05 streaming worker.")
+    parser.add_argument(
+        "--max-batches",
+        type=_non_negative_int,
+        default=None,
+        help="Stop after this many non-empty batches; omit for continuous processing.",
+    )
+    parser.add_argument(
+        "--max-idle-polls",
+        type=_non_negative_int,
+        default=None,
+        help="Stop after this many consecutive empty Kafka polls.",
+    )
+    args = parser.parse_args(argv)
+
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
     validate_topic_configuration()
     ensure_database_schema()
@@ -198,7 +240,13 @@ def main() -> int:
         producer = make_producer(KAFKA_BOOTSTRAP_SERVERS)
         clients.callback(producer.close)
         try:
-            run_worker(consumer, producer, rules=_rules_from_environment())
+            run_worker(
+                consumer,
+                producer,
+                rules=_rules_from_environment(),
+                max_batches=args.max_batches,
+                max_empty_polls=args.max_idle_polls,
+            )
         except KeyboardInterrupt:
             LOGGER.info("Stopping DATA-05 worker")
     return 0

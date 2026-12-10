@@ -1,2 +1,5 @@
 apache-airflow-providers-apache-kafka==2.1.0
-
+python-dotenv>=1.0,<2.0
+pandas>=2.2,<3.0
+psycopg[binary]>=3.2,<4.0
+kafka-python>=2.3.0,<3.0
