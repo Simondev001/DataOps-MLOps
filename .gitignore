@@ -22,3 +22,5 @@ artifacts/
 # Fichiers systeme
 .DS_Store
 Thumbs.db
+
+/airflow/config/
