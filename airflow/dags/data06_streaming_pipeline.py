@@ -1,8 +1,31 @@
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 
 from airflow.sdk import DAG
 from airflow.providers.standard.operators.bash import BashOperator
+logger = logging.getLogger(__name__)
 
+
+def alert_on_retry(context):
+    ti = context["task_instance"]
+    logger.warning(
+        "ALERT: %s.%s is retrying; run_id=%s; attempt=%s",
+        ti.dag_id,
+        ti.task_id,
+        ti.run_id,
+        ti.try_number,
+    )
+
+
+def alert_on_failure(context):
+    ti = context["task_instance"]
+    logger.error(
+        "ALERT: %s.%s failed; run_id=%s; error=%s",
+        ti.dag_id,
+        ti.task_id,
+        ti.run_id,
+        context.get("exception"),
+    )
 
 with DAG(
     dag_id="data06_streaming_pipeline",
@@ -16,11 +39,16 @@ with DAG(
     process_batch = BashOperator(
         task_id="process_one_batch",
         bash_command=(
-            "python -m src.streaming.pipeline "
-            "--max-batches 1 "
-            "--max-idle-polls 5"
-        ),
+    "python -m src.streaming.pipeline "
+    "--max-batches 1 "
+    "--max-idle-polls 5"
+             ),
+
+        on_retry_callback=alert_on_retry,
+        on_failure_callback=alert_on_failure,
         cwd="/opt/airflow",
+        retries=2,
+        retry_delay=timedelta(minutes=1),
         append_env=True,
         env={
             "POSTGRES_HOST": "{{ conn.air_quality_postgres.host }}",
