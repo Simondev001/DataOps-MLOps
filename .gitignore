@@ -24,3 +24,8 @@ artifacts/
 Thumbs.db
 
 /airflow/config/
+mlflow.db
+mlflow.db-shm
+mlflow.db-wal
+.venv311/
+mlartifacts/
