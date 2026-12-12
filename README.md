@@ -79,7 +79,7 @@ docker compose --env-file .env -f infra/docker-compose.yml down --volumes
 - `src/ingestion/` : simulateur de capteurs IoT
 - `src/streaming/` : producteur et consommateur Kafka
 - `src/` : code applicatif organisé par domaine
-- `airflow/dags/` : futurs DAGs d'orchestration
+- `airflow/dags/` : DAGs d'orchestration (voir `airflow/README.md` pour le démarrage local)
 - `tests/` : tests unitaires et d'intégration
 - `docs/` : documentation du projet
 

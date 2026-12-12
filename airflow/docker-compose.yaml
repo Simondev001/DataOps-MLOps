@@ -55,7 +55,7 @@ x-airflow-common:
     dockerfile: Dockerfile
   # build: .
   env_file:
-    - ${ENV_FILE_PATH:-.env}
+    - ${ENV_FILE_PATH:-../.env}
   environment:
     &airflow-common-env
     AIRFLOW__CORE__EXECUTOR: CeleryExecutor
@@ -185,8 +185,12 @@ services:
       # See https://airflow.apache.org/docs/docker-stack/entrypoint.html#signal-propagation
       DUMB_INIT_SETSID: "0"
       PYTHONPATH: /opt/airflow
-      POSTGRES_HOST: postgres
+      POSTGRES_HOST: air-quality-postgres
       KAFKA_BOOTSTRAP_SERVERS: kafka:9094
+      AIRFLOW_CONN_AIR_QUALITY_POSTGRES: >-
+        {"conn_type":"postgres","host":"air-quality-postgres","port":5432,"schema":"${POSTGRES_DB:-air_quality}","login":"${POSTGRES_USER:-air_quality}","password":"${POSTGRES_PASSWORD:-air_quality_dev}"}
+      AIRFLOW_CONN_AIR_QUALITY_KAFKA: >-
+        {"conn_type":"generic","extra":{"bootstrap.servers":"kafka:9094"}}
     volumes:
       - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
       - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
@@ -356,4 +360,3 @@ networks:
   infra-services:
     external: true
     name: infra_default
-
