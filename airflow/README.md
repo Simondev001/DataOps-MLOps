@@ -17,7 +17,7 @@ Start Kafka and the application PostgreSQL first. This also creates the
 docker compose --env-file .env -f infra/docker-compose.yml up -d
 ```
 
-Validate and build the Airflow image, then initialize and start Airflow:
+Validate and build the Airflow and MLflow images, then initialize and start Airflow:
 
 ```powershell
 docker compose --env-file .env -f airflow/docker-compose.yaml config --quiet
@@ -29,6 +29,17 @@ docker compose --env-file .env -f airflow/docker-compose.yaml up -d
 Open the Airflow UI at <http://localhost:8080>. The local default login is
 `airflow` / `airflow`; change it with `_AIRFLOW_WWW_USER_USERNAME` and
 `_AIRFLOW_WWW_USER_PASSWORD` in the root `.env` before starting Airflow.
+
+The Compose stack also starts MLflow at <http://localhost:5000>. It stores run
+metadata in SQLite and model artifacts under the persistent `mlflow-data`
+volume. The DATA-07 training task connects to this service over the Compose
+network, and the prediction API can use `MLFLOW_TRACKING_URI=http://localhost:5000`
+when run on the host. The API refreshes its selected model every five minutes
+by default; set `MODEL_CACHE_TTL_SECONDS` to change that interval.
+
+DATA-07 trains on the most recent 90 days of measurements by default, using
+the indexed `measured_at` column. Set `MLOPS_TRAINING_WINDOW_DAYS` in the root
+`.env` to change the history window; values must be positive integers.
 
 ## Connections used by the DATA-06 DAG
 

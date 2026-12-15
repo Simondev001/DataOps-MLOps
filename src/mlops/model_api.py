@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
+from time import monotonic
 
 import mlflow
 import mlflow.sklearn
@@ -21,6 +22,9 @@ TRACKING_URI = os.getenv(
 EXPERIMENT_NAME = os.getenv(
     "MLFLOW_EXPERIMENT_NAME",
     "air-quality-pm25-airflow",
+)
+MODEL_CACHE_TTL_SECONDS = max(
+    1, int(os.getenv("MODEL_CACHE_TTL_SECONDS", "300"))
 )
 
 app = FastAPI(
@@ -43,8 +47,8 @@ class PredictionResponse(BaseModel):
     run_id: str
 
 
-@lru_cache(maxsize=1)
-def _load_best_model() -> tuple[object, str, str]:
+@lru_cache(maxsize=2)
+def _load_best_model_for_window(cache_window: int) -> tuple[object, str, str]:
     """Load the lowest-RMSE finished model from the MLflow experiment."""
     mlflow.set_tracking_uri(TRACKING_URI)
     client = MlflowClient(tracking_uri=TRACKING_URI)
@@ -60,14 +64,15 @@ def _load_best_model() -> tuple[object, str, str]:
         max_results=100,
     )
 
-    best_run = next(
+    best_run = min(
         (
             run
             for run in runs
             if "rmse" in run.data.metrics
             and "model_name" in run.data.params
         ),
-        None,
+        key=lambda run: run.data.metrics["rmse"],
+        default=None,
     )
     if best_run is None:
         raise RuntimeError("No finished model run with an RMSE metric was found")
@@ -77,6 +82,12 @@ def _load_best_model() -> tuple[object, str, str]:
     model = mlflow.sklearn.load_model(model_uri)
 
     return model, model_name, best_run.info.run_id
+
+
+def _load_best_model() -> tuple[object, str, str]:
+    """Return the current best model, refreshing the cache at the configured TTL."""
+    cache_window = int(monotonic() // MODEL_CACHE_TTL_SECONDS)
+    return _load_best_model_for_window(cache_window)
 
 
 @app.get("/health")

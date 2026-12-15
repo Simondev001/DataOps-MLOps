@@ -93,6 +93,36 @@ x-airflow-common:
       condition: service_healthy
 
 services:
+  mlflow:
+    build:
+      context: .
+      dockerfile: Mlflow.Dockerfile
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --allowed-hosts
+      - mlflow:5000,localhost:5000,127.0.0.1:5000
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --serve-artifacts
+      - --artifacts-destination
+      - /mlflow/artifacts
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: always
+
   postgres:
     image: postgres:16
     environment:
@@ -204,6 +234,8 @@ services:
     restart: always
     depends_on:
       <<: *airflow-common-depends-on
+      mlflow:
+        condition: service_healthy
       airflow-apiserver:
         condition: service_healthy
       airflow-init:
@@ -355,6 +387,7 @@ services:
 
 volumes:
   postgres-db-volume:
+  mlflow-data:
 
 networks:
   infra-services:

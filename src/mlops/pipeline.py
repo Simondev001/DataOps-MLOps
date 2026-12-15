@@ -32,10 +32,30 @@ MEASUREMENT_COLUMNS = (
     "temperature",
     "humidity",
 )
+DEFAULT_TRAINING_WINDOW_DAYS = 90
+
+
+def _training_window_days() -> int:
+    """Return the validated history window used for each training run."""
+    raw_value = os.getenv(
+        "MLOPS_TRAINING_WINDOW_DAYS", str(DEFAULT_TRAINING_WINDOW_DAYS)
+    )
+    try:
+        days = int(raw_value)
+    except ValueError as exc:
+        raise ValueError(
+            "MLOPS_TRAINING_WINDOW_DAYS must be a positive integer"
+        ) from exc
+    if days < 1:
+        raise ValueError(
+            "MLOPS_TRAINING_WINDOW_DAYS must be a positive integer"
+        )
+    return days
 
 
 def run_pipeline() -> dict[str, str]:
     """Run the end-to-end ML workflow against persisted PostgreSQL data."""
+    training_window_days = _training_window_days()
     with psycopg.connect(
         host=POSTGRES_HOST,
         port=POSTGRES_CONNECT_PORT,
@@ -50,8 +70,10 @@ def run_pipeline() -> dict[str, str]:
                 SELECT sensor_id, measured_at, pm2_5, pm10, no2, o3,
                        temperature, humidity
                 FROM air_quality_measurements
+                WHERE measured_at >= NOW() - (%s * INTERVAL '1 day')
                 ORDER BY measured_at, sensor_id
-                """
+                """,
+                (training_window_days,),
             )
             rows = cursor.fetchall()
 
