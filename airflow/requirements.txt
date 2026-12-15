@@ -3,3 +3,5 @@ python-dotenv>=1.0,<2.0
 pandas>=2.2,<4.0
 psycopg[binary]>=3.2,<4.0
 kafka-python>=2.3.0,<3.0
+scikit-learn>=1.9.1,<2.0
+mlflow>=3.18.1,<4.0
