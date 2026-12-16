@@ -12,11 +12,15 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ../sql/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+      - ../sql/data_catalogue.sql:/docker-entrypoint-initdb.d/002-data-catalogue.sql:ro
+      - ../sql/seed_data_catalogue.sql:/docker-entrypoint-initdb.d/003-seed-data-catalogue.sql:ro
+      - ../sql/data_quality_checks.sql:/docker-entrypoint-initdb.d/004-data-quality-checks.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
+
 
   # --- Kafka 4.1.1 (KRaft, mono-nœud broker + controller) ---
   kafka:
