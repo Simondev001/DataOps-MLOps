@@ -87,7 +87,7 @@ docker compose --env-file .env -f infra/docker-compose.yml down --volumes
 
 - DATA-03 à DATA-05 : génération IoT, validation et nettoyage Pandas, détection d'anomalies, métriques, persistance PostgreSQL et publication Kafka réalisés.
 - Les événements rejetés sont publiés dans `invalid_events`; le worker ne commit les offsets qu'après confirmation des sorties.
-- Phases suivantes : orchestration Airflow, cycle de vie MLflow, API de prédiction, catalogue et tableaux de bord.
+- DATA-09 : catalogue de données, contrôles Data Quality et dashboards Streamlit réalisés; DATA-07 : entraînement et suivi des modèles dans MLflow opérationnels.
 
 ## Développement
 
@@ -233,4 +233,53 @@ Ou avec le consommateur en console intégré au conteneur Kafka :
 
 ```powershell
 docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic raw_data --from-beginning --max-messages 10
+```
+## Dashboard Streamlit (DATA-09)
+
+Le dashboard utilise la base de test PostgreSQL configurée dans `.env`. Il se connecte en lecture seule. Les paramètres utilisés sont `POSTGRES_HOST`, `POSTGRES_CONNECT_PORT` (ou `POSTGRES_PORT`), `POSTGRES_DB`, `POSTGRES_USER` et `POSTGRES_PASSWORD`.
+
+La page **DataOps** lit les exécutions Airflow via son API. Ajoute à `.env` les variables `AIRFLOW_API_URL`, `AIRFLOW_API_USERNAME` et `AIRFLOW_API_PASSWORD` (elles sont présentes dans `.env.example`). En local, l'URL est `http://localhost:8080`. Les identifiants doivent correspondre à `_AIRFLOW_WWW_USER_USERNAME` et `_AIRFLOW_WWW_USER_PASSWORD` utilisés par `airflow/docker-compose.yaml`; leurs valeurs par défaut sont `airflow` / `airflow`. Si tu modifies le compte administrateur Airflow, mets à jour ces trois variables avant de lancer le dashboard.
+
+### Lancer l'application
+
+Depuis la racine du dépôt, avec l'environnement `.venv` activé :
+
+```powershell
+python -m streamlit run src/dashboard/Overview.py
+```
+
+Ouvrir l'adresse locale affichée par Streamlit. Les pages disponibles sont :
+
+- **Overview** : résumé des indicateurs Air Quality, Data Quality, DataOps et MLOps.
+- **Air Quality** : filtres par période et par capteur, tendances et dernières mesures avec leurs unités.
+- **Catalogue** : recherche des tables, topics et champs documentés.
+- **Data Quality** : consultation des derniers résultats qualité enregistrés dans PostgreSQL.
+- **DataOps** : suivi des exécutions Airflow. **MLOps** : comparaison des métriques réelles des modèles suivis dans MLflow. Pour démarrer MLflow et Airflow et lancer l’entraînement, suivre les instructions de `airflow/README.md`.
+
+### Démonstration avec des données de test
+
+Suivre les sections « Publier les événements du simulateur dans `raw_data` » et « Lancer le worker DATA-05 » ci-dessus pour générer et traiter des données de test.
+
+Avant la première utilisation, appliquer les scripts SQL dans cet ordre :
+
+```powershell
+Get-Content -Raw sql/data_catalogue.sql | docker compose --env-file .env -f infra/docker-compose.yml exec -T postgres psql -U air_quality -d air_quality
+Get-Content -Raw sql/seed_data_catalogue.sql | docker compose --env-file .env -f infra/docker-compose.yml exec -T postgres psql -U air_quality -d air_quality
+Get-Content -Raw sql/data_quality_checks.sql | docker compose --env-file .env -f infra/docker-compose.yml exec -T postgres psql -U air_quality -d air_quality
+```
+
+Pour enregistrer les derniers résultats Data Quality :
+
+```powershell
+docker compose --env-file .env -f infra/docker-compose.yml exec postgres psql -U air_quality -d air_quality -c "SELECT run_data_quality_checks();"
+```
+
+Ensuite, ouvrir la page Overview, puis Air Quality pour essayer les filtres de période et de capteur.
+
+### Lancer les tests
+
+Depuis la racine du dépôt :
+
+```powershell
+py -m pytest -q
 ```
