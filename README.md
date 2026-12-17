@@ -238,6 +238,8 @@ docker compose --env-file .env -f infra/docker-compose.yml exec kafka /opt/kafka
 
 Le dashboard utilise la base de test PostgreSQL configurée dans `.env`. Il se connecte en lecture seule. Les paramètres utilisés sont `POSTGRES_HOST`, `POSTGRES_CONNECT_PORT` (ou `POSTGRES_PORT`), `POSTGRES_DB`, `POSTGRES_USER` et `POSTGRES_PASSWORD`.
 
+La page **DataOps** lit les exécutions Airflow via son API. Ajoute à `.env` les variables `AIRFLOW_API_URL`, `AIRFLOW_API_USERNAME` et `AIRFLOW_API_PASSWORD` (elles sont présentes dans `.env.example`). En local, l'URL est `http://localhost:8080`. Les identifiants doivent correspondre à `_AIRFLOW_WWW_USER_USERNAME` et `_AIRFLOW_WWW_USER_PASSWORD` utilisés par `airflow/docker-compose.yaml`; leurs valeurs par défaut sont `airflow` / `airflow`. Si tu modifies le compte administrateur Airflow, mets à jour ces trois variables avant de lancer le dashboard.
+
 ### Lancer l'application
 
 Depuis la racine du dépôt, avec l'environnement `.venv` activé :

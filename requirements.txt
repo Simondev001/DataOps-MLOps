@@ -10,4 +10,4 @@ uvicorn[standard]>=0.34,<1.0
 httpx2
 scikit-learn>=1.9.1,<2.0
 mlflow>=3.18.1,<4.0
-streamlit>=1.40,<2.0
+streamlit>=1.65,<2.0

@@ -242,8 +242,10 @@ with dataops_col:
 with mlops_col:
     with st.container(border=True):
         st.markdown("#### MLOps")
-        st.info("MLflow n'est pas encore configuré.")
-        st.caption("RMSE, MAE et R² apparaîtront quand des résultats réels de modèle seront disponibles.")
+        st.caption(
+            "Consulter la page MLOps pour l'état du suivi MLflow et les résultats "
+            "des modèles."
+        )
         st.page_link("pages/4_MLOps.py", label="Ouvrir MLOps")
 
 st.caption(
