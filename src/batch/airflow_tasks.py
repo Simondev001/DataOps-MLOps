@@ -64,9 +64,9 @@ def backfill_dates(conf: dict) -> list[dict]:
     return [{"day": (start + timedelta(days=i)).isoformat()} for i in range(count)]
 
 
-def aggregate_backfill_day(day: str) -> int:
+def aggregate_backfill_day(day: str, lineage_context=None) -> int:
     import logging
 
-    rows = aggregate_day(date.fromisoformat(day), _postgres_settings())
+    rows = aggregate_day(date.fromisoformat(day), _postgres_settings(), lineage_context=lineage_context)
     logging.getLogger(__name__).info("Backfill UTC day=%s aggregate rows=%s", day, rows)
     return rows

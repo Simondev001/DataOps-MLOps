@@ -2,11 +2,14 @@ import pandas as pd
 import streamlit as st
 
 from src.dashboard.db import connect_read_only
+from src.dashboard.governance import show_lineage
 
 
 st.set_page_config(page_title="Catalogue de données", layout="wide")
 st.title("Catalogue de données")
 st.caption("Recherche dans les tables, topics et champs documentés.")
+with st.expander("Data Lineage"):
+    show_lineage()
 
 
 @st.cache_data(ttl=30)
@@ -20,6 +23,7 @@ def load_catalogue() -> pd.DataFrame:
             o.owner_name,
             o.update_frequency,
             o.updated_at AS object_updated_at,
+            o.synced_at AS last_synced_at,
             f.field_name,
             f.data_type,
             f.unit,
@@ -56,7 +60,7 @@ search_text = st.text_input("Rechercher une table, un topic ou un champ")
 
 type_label = st.selectbox(
     "Type de source",
-    ["Toutes", "Tables PostgreSQL", "Topics Kafka"],
+    ["Toutes", "Tables PostgreSQL", "Topics Kafka", "DAG Airflow", "Versions MLflow", "Runs MLflow"],
 )
 
 filtered = catalogue.copy()
@@ -65,6 +69,9 @@ if type_label == "Tables PostgreSQL":
     filtered = filtered[filtered["object_type"] == "postgres_table"]
 elif type_label == "Topics Kafka":
     filtered = filtered[filtered["object_type"] == "kafka_topic"]
+elif type_label in {"DAG Airflow", "Versions MLflow", "Runs MLflow"}:
+    kind = {"DAG Airflow": "airflow_dag", "Versions MLflow": "mlflow_version", "Runs MLflow": "mlflow_run"}[type_label]
+    filtered = filtered[filtered["object_type"] == kind]
 
 if search_text:
     search_columns = [
@@ -106,6 +113,7 @@ sources_view = objects[
         "object_description",
         "owner_name",
         "update_frequency",
+        "last_synced_at",
     ]
 ].rename(
     columns={
@@ -115,6 +123,7 @@ sources_view = objects[
         "object_description": "Description",
         "owner_name": "Responsable",
         "update_frequency": "Fréquence",
+        "last_synced_at": "Dernière synchronisation",
     }
 )
 

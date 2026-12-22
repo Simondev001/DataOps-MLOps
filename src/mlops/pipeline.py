@@ -89,6 +89,18 @@ def run_pipeline() -> dict[str, str]:
         comparison,
         experiment_name="air-quality-pm25-airflow",
         tracking_uri=os.getenv("MLFLOW_TRACKING_URI"),
+        training_dataset=dataset,
+        source_metadata={
+            "table": "air_quality_measurements",
+            "query_window_days": training_window_days,
+            "query_rows": len(raw_data),
+            "query_min_measured_at": str(prepared["measured_at"].min()),
+            "query_max_measured_at": str(prepared["measured_at"].max()),
+            "training_rows": len(dataset.X_train),
+            "training_keys_artifact": "reference/keys.csv",
+            "features": list(dataset.X_train.columns),
+            "target": "pm2_5",
+        },
     )
     LOGGER.info("MLflow runs created: %s", run_ids)
     LOGGER.info("Model comparison:\n%s", comparison.metrics)

@@ -2,11 +2,13 @@ import pandas as pd
 import streamlit as st
 
 from src.dashboard.db import connect_read_only
+from src.dashboard.governance import query_frame, show_event_rates
 
 
 st.set_page_config(page_title="Data Quality", layout="wide")
 st.title("Data Quality")
 st.caption("Derniers résultats des contrôles de qualité enregistrés dans PostgreSQL.")
+show_event_rates()
 
 
 @st.cache_data(ttl=20)
@@ -80,6 +82,26 @@ table = results[
 )
 
 st.dataframe(table, width="stretch", hide_index=True)
+completeness = results[results["check_name"] == "completeness"]
+if not completeness.empty:
+    import json
+    missing = json.loads(completeness.iloc[0]["details"])
+    st.subheader("Valeurs manquantes au dernier contrôle")
+    st.bar_chart(pd.Series(missing, name="Nombre"))
+
+st.subheader("Historique des contrôles")
+try:
+    history = query_frame("""SELECT executed_at, check_name, rows_checked, problem_count
+        FROM data_quality_results ORDER BY executed_at DESC LIMIT 200""")
+    if history.empty:
+        st.info("Aucun historique disponible.")
+    else:
+        history["taux de lignes sans problème"] = (
+            1 - history["problem_count"] / history["rows_checked"].where(history["rows_checked"] > 0)
+        )
+        st.dataframe(history, hide_index=True)
+except Exception:
+    st.info("Historique qualité indisponible.")
 
 if st.button("Actualiser les résultats"):
     load_latest_results.clear()

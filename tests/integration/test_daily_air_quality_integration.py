@@ -55,6 +55,8 @@ def database(monkeypatch):
                 """)
                 migration = Path("sql/daily_air_quality_aggregates.sql").read_text(encoding="utf-8")
                 connection.execute(migration)
+                connection.execute(Path("sql/data_catalogue.sql").read_text(encoding="utf-8"))
+                connection.execute(Path("sql/data12_governance.sql").read_text(encoding="utf-8"))
                 connection.execute("""
                     INSERT INTO sensors VALUES ('s1'), ('s2');
                     INSERT INTO air_quality_measurements VALUES
@@ -128,3 +130,25 @@ def test_readiness_and_backfill_share_daily_results(database, monkeypatch):
         """).fetchall()
         assert actual == expected
         assert connection.execute("SELECT count(*) FROM daily_air_quality_aggregates").fetchone() == (2,)
+
+
+def test_catalogue_lineage_and_monitoring_persist(database, monkeypatch):
+    from datetime import datetime, timezone
+    from src.governance import catalogue, monitoring
+
+    monkeypatch.setattr(catalogue, "connect", database)
+    monkeypatch.setattr(monitoring, "connect", database)
+    with database() as connection:
+        connection.execute("ALTER TABLE air_quality_measurements ADD COLUMN source_topic TEXT")
+        connection.execute("UPDATE air_quality_measurements SET source_topic='raw_data'")
+    catalogue.sync_postgres()
+    catalogue.sync_postgres()
+    batch.aggregate_day(date(2026, 1, 1), lineage_context={"dag_id": "test", "run_id": "run1"})
+    end = datetime(2026, 1, 3, tzinfo=timezone.utc)
+    monitoring.save_result("1", "model-run", end, "insufficient", {"reason": "test"})
+    monitoring.save_result("1", "model-run", end, "insufficient", {"reason": "updated"})
+    with database() as connection:
+        assert connection.execute("SELECT count(*) FROM data_catalogue_objects WHERE object_name='air_quality_measurements'").fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM data_lineage_edges WHERE process='daily_aggregation'").fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM data_lineage_edges WHERE process='streaming'").fetchone()[0] == 1
+        assert connection.execute("SELECT results->>'reason' FROM model_monitoring_results").fetchone()[0] == 'updated'

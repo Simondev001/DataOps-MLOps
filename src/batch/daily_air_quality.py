@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 from datetime import date, datetime, timedelta, timezone
 
 from src.streaming.postgres_writer import PostgresSettings, _connect
+from src.governance.storage import record_edge
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,7 +34,7 @@ AGGREGATE_SQL = """
 """
 
 
-def aggregate_day(day: date, settings: PostgresSettings | None = None) -> int:
+def aggregate_day(day: date, settings: PostgresSettings | None = None, *, lineage_context=None) -> int:
     """Replace one UTC day's aggregates atomically and return sensor row count."""
     if type(day) is not date:
         raise TypeError("day must be a date")
@@ -49,6 +51,15 @@ def aggregate_day(day: date, settings: PostgresSettings | None = None) -> int:
             )
             cursor.execute(AGGREGATE_SQL, (day, day, day))
             rows = cursor.rowcount
+            if rows:
+                context = lineage_context or {
+                    "dag_id": os.getenv("AIRFLOW_CTX_DAG_ID", ""),
+                    "run_id": os.getenv("AIRFLOW_CTX_DAG_RUN_ID", ""),
+                }
+                execution = f"{context.get('run_id') or 'manual'}:{day}"
+                record_edge(cursor, "postgres:air_quality_measurements",
+                            "postgres:daily_air_quality_aggregates", "daily_aggregation",
+                            execution, {**context, "utc_date": str(day), "sensor_rows": rows})
     return rows
 
 

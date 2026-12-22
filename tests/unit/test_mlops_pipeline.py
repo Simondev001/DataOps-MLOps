@@ -120,9 +120,10 @@ def test_predict_returns_model_metadata_and_prediction(monkeypatch):
 
     monkeypatch.setattr(
         model_api,
-        "_load_best_model",
-        lambda: (StubModel(), "linear_regression", "run-123"),
+        "_load_production_model",
+        lambda: (StubModel(), "2", "run-123"),
     )
+    monkeypatch.setattr(model_api, "record_prediction", lambda *args: "prediction-123")
 
     response = TestClient(model_api.app).post(
         "/predict",
@@ -132,8 +133,10 @@ def test_predict_returns_model_metadata_and_prediction(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {
         "predicted_pm2_5": 12.5,
-        "model_name": "linear_regression",
+        "model_name": model_api.MODEL_NAME,
         "run_id": "run-123",
+        "model_version": "2",
+        "prediction_id": "prediction-123",
     }
 
 
@@ -146,24 +149,14 @@ def test_predict_validates_measurement_ranges():
     assert response.status_code == 422
 
 
-def test_load_best_model_selects_lowest_rmse_and_refreshes_after_ttl(monkeypatch):
-    model_api._load_best_model_for_window.cache_clear()
+def test_load_production_model_refreshes_after_ttl(monkeypatch):
+    model_api._load_version.cache_clear()
     monkeypatch.setattr(model_api, "MODEL_CACHE_TTL_SECONDS", 300)
     ticks = iter((0, 299, 300))
     monkeypatch.setattr(model_api, "monotonic", lambda: next(ticks))
-    runs = [
-        SimpleNamespace(
-            info=SimpleNamespace(run_id="worse"),
-            data=SimpleNamespace(metrics={"rmse": 2.0}, params={"model_name": "forest"}),
-        ),
-        SimpleNamespace(
-            info=SimpleNamespace(run_id="best"),
-            data=SimpleNamespace(metrics={"rmse": 1.0}, params={"model_name": "linear"}),
-        ),
-    ]
     client = SimpleNamespace(
-        get_experiment_by_name=lambda name: SimpleNamespace(experiment_id="exp-1"),
-        search_runs=lambda **kwargs: runs,
+        get_model_version_by_alias=lambda name, alias: SimpleNamespace(
+            version="2", run_id="approved", tags={"validated": "true", "deployed": "true"}),
     )
     calls = []
     monkeypatch.setattr(model_api, "MlflowClient", lambda **kwargs: client)
@@ -174,14 +167,15 @@ def test_load_best_model_selects_lowest_rmse_and_refreshes_after_ttl(monkeypatch
         lambda uri: calls.append(uri) or "loaded-model",
     )
 
-    first = model_api._load_best_model()
-    second = model_api._load_best_model()
-    refreshed = model_api._load_best_model()
+    first = model_api._load_production_model()
+    second = model_api._load_production_model()
+    refreshed = model_api._load_production_model()
 
-    assert first == ("loaded-model", "linear", "best")
+    assert first == ("loaded-model", "2", "approved")
     assert second == first
     assert refreshed == first
-    assert calls == ["runs:/best/model", "runs:/best/model"]
+    assert calls == [f"models:/{model_api.MODEL_NAME}/2"] * 2
+    model_api._load_version.cache_clear()
 
 
 def test_run_pipeline_uses_mocked_postgres_and_tracking(monkeypatch):
@@ -214,7 +208,8 @@ def test_run_pipeline_uses_mocked_postgres_and_tracking(monkeypatch):
 
     monkeypatch.setattr(pipeline.psycopg, "connect", lambda **kwargs: Connection())
     monkeypatch.setattr(pipeline, "prepare_measurements", lambda frame: frame)
-    monkeypatch.setattr(pipeline, "split_dataset", lambda frame: "dataset")
+    monkeypatch.setattr(pipeline, "split_dataset", lambda frame: SimpleNamespace(
+        X_train=pd.DataFrame({"pm10": [1]})))
     monkeypatch.setattr(
         pipeline,
         "compare_models",

@@ -12,10 +12,13 @@ def list_days(**context):
     return backfill_dates(context["dag_run"].conf or {})
 
 
-def process_day(day):
+def process_day(day, **context):
     from src.batch.airflow_tasks import aggregate_backfill_day
 
-    return aggregate_backfill_day(day)
+    run = context.get("dag_run")
+    return aggregate_backfill_day(day, {
+        "dag_id": "data11_air_quality_backfill", "run_id": run.run_id if run else "",
+    })
 
 
 with DAG(

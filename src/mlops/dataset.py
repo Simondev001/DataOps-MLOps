@@ -26,6 +26,7 @@ class DatasetSplit:
     y_train: pd.Series
     X_test: pd.DataFrame
     y_test: pd.Series
+    training_keys: pd.DataFrame | None = None
 
 
 def split_dataset(
@@ -44,7 +45,8 @@ def split_dataset(
     if missing:
         raise ValueError(f"prepared is missing required columns: {sorted(missing)}")
 
-    data = prepared.loc[:, REQUIRED_COLUMNS].copy()
+    key_columns = ["sensor_id"] if "sensor_id" in prepared.columns else []
+    data = prepared.loc[:, [*REQUIRED_COLUMNS, *key_columns]].copy()
     data["measured_at"] = pd.to_datetime(
         data["measured_at"], errors="coerce", utc=True
     )
@@ -75,4 +77,5 @@ def split_dataset(
         y_train=train[TARGET_COLUMN].reset_index(drop=True),
         X_test=test.loc[:, FEATURE_COLUMNS].reset_index(drop=True),
         y_test=test[TARGET_COLUMN].reset_index(drop=True),
+        training_keys=train.loc[:, [*key_columns, "measured_at"]].reset_index(drop=True),
     )

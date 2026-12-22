@@ -3,11 +3,13 @@ import os
 import pandas as pd
 import streamlit as st
 from mlflow.tracking import MlflowClient
+from src.dashboard.governance import show_registry_monitoring
 
 
 st.set_page_config(page_title="MLOps — Modèles", page_icon="📈", layout="wide")
 st.title("Dashboard MLOps")
 st.caption("Comparaison des modèles entraînés et suivis dans MLflow.")
+show_registry_monitoring()
 
 TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
 EXPERIMENT_NAME = os.getenv("MLFLOW_EXPERIMENT_NAME", "air-quality-pm25-airflow")

@@ -6,6 +6,7 @@ from urllib.request import Request, urlopen
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
+from src.dashboard.governance import kafka_offsets, query_frame
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -13,7 +14,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 
 @st.cache_data(ttl=60)
-def load_airflow_runs() -> list[dict]:
+def load_airflow_runs(dag_id="data06_streaming_pipeline") -> list[dict]:
     """Authenticate with Airflow and load all runs of the project DAG."""
     base_url = os.getenv("AIRFLOW_API_URL", "").rstrip("/")
     username = os.getenv("AIRFLOW_API_USERNAME")
@@ -38,7 +39,7 @@ def load_airflow_runs() -> list[dict]:
 
     while True:
         runs_request = Request(
-            f"{base_url}/api/v2/dags/data06_streaming_pipeline/"
+            f"{base_url}/api/v2/dags/{dag_id}/"
             f"dagRuns?limit={limit}&offset={offset}",
             headers={"Authorization": f"Bearer {token}"},
         )
@@ -60,7 +61,9 @@ st.caption("Suivi opérationnel des pipelines et de leurs exécutions Airflow.")
 st.subheader("Orchestration Airflow")
 
 try:
-    airflow_runs = load_airflow_runs()
+    selected_dag = st.selectbox("DAG", ["data06_streaming_pipeline", "data11_daily_air_quality",
+                                        "data11_air_quality_backfill", "mlops_training_pipeline", "data12_governance"])
+    airflow_runs = load_airflow_runs(selected_dag)
     successful_runs = sum(run.get("state") == "success" for run in airflow_runs)
     failed_runs = sum(run.get("state") == "failed" for run in airflow_runs)
     total_runs = len(airflow_runs)
@@ -92,7 +95,7 @@ try:
     metric_cols[1].metric("Exécutions échouées", failed_runs)
     metric_cols[2].metric("Exécutions totales", total_runs)
 
-    st.write("DAG : data06_streaming_pipeline")
+    st.write(f"DAG : {selected_dag}")
     if latest_date:
         st.caption(f"Dernière exécution : {latest_date}")
 
@@ -148,3 +151,19 @@ try:
 except Exception as exc:
     st.warning("Les indicateurs Airflow sont momentanément indisponibles.")
     st.caption(f"Détail technique : {exc}")
+
+st.subheader("Volumes et anomalies")
+try:
+    volumes = query_frame("""SELECT
+        (SELECT count(*) FROM air_quality_measurements WHERE ingested_at >= now() - interval '24 hours') AS mesures,
+        (SELECT count(*) FROM anomalies WHERE detected_at >= now() - interval '24 hours') AS anomalies""")
+    a, b = st.columns(2)
+    a.metric("Mesures ingérées (24 h)", int(volumes.iloc[0]["mesures"]))
+    b.metric("Anomalies (24 h)", int(volumes.iloc[0]["anomalies"]))
+except Exception:
+    st.info("Volumes PostgreSQL indisponibles.")
+try:
+    st.dataframe(kafka_offsets(), hide_index=True)
+    st.caption("Offsets Kafka retenus par topic. Les rejets sont disponibles dans invalid_events.")
+except Exception:
+    st.info("Statistiques Kafka indisponibles.")

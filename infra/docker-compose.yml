@@ -15,6 +15,8 @@ services:
       - ../sql/data_catalogue.sql:/docker-entrypoint-initdb.d/002-data-catalogue.sql:ro
       - ../sql/seed_data_catalogue.sql:/docker-entrypoint-initdb.d/003-seed-data-catalogue.sql:ro
       - ../sql/data_quality_checks.sql:/docker-entrypoint-initdb.d/004-data-quality-checks.sql:ro
+      - ../sql/daily_air_quality_aggregates.sql:/docker-entrypoint-initdb.d/005-daily-air-quality-aggregates.sql:ro
+      - ../sql/data12_governance.sql:/docker-entrypoint-initdb.d/006-data12-governance.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
